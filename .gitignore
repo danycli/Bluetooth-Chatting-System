@@ -16,3 +16,37 @@ local.properties
 /captures
 .externalNativeBuild
 .cxx
+
+# Standard Android / Gradle ignores
+/app/build/
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+bin/
+gen/
+out/
+.navigation/
+.kotlin/
+captures/
+
+# Sensitive / Keystore files
+*.jks
+*.keystore
+keystore.properties
+signing.properties
+
+# Temporary / Junk / Output / Scratch files from development
+*.pyc
+__pycache__/
+backup_repo.txt
+chat_database
+chat_database_raw.db
+fix*.py
+inject*.py
+logcat_output.txt
+scratch/
+temp_runner.py
+test_adv.py
+test_repo.kt
