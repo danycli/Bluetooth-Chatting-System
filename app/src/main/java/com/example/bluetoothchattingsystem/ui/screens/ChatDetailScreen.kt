@@ -1,5 +1,18 @@
 package com.example.bluetoothchattingsystem.ui.screens
 
+import com.example.bluetoothchattingsystem.R
+import androidx.compose.ui.res.stringResource
+
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
+
+import androidx.compose.material.icons.filled.MailOutline
+import androidx.compose.material.icons.filled.Mic
+
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.result.PickVisualMediaRequest
@@ -37,6 +50,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -52,13 +67,18 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,6 +90,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.bluetoothchattingsystem.data.bluetooth.ConnectionState
 import com.example.bluetoothchattingsystem.data.local.MessageEntity
+import com.example.bluetoothchattingsystem.data.local.MessageStatus
 import com.example.bluetoothchattingsystem.theme.AlertRed
 import com.example.bluetoothchattingsystem.theme.IceLatte
 import com.example.bluetoothchattingsystem.theme.LatteDark
@@ -99,11 +120,36 @@ fun ChatDetailScreen(
         }
     }
 
-    val messages by chatViewModel.messages.collectAsState()
-    val typedText by chatViewModel.typedText.collectAsState()
-    val connectedDevice by chatViewModel.connectedDevice.collectAsState()
+    val messages by chatViewModel.messages.collectAsStateWithLifecycle()
+    val typedText by chatViewModel.typedText.collectAsStateWithLifecycle()
+    val isSendingImage by chatViewModel.isSendingImage.collectAsStateWithLifecycle()
+    val connectedDevice by chatViewModel.connectedDevice.collectAsStateWithLifecycle()
 
     val context = androidx.compose.ui.platform.LocalContext.current
+    
+    androidx.compose.runtime.LaunchedEffect(chatViewModel) {
+        chatViewModel.errorEvent.collect { errorMessage ->
+            android.widget.Toast.makeText(context, errorMessage, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
+    
+    var hasMicPermission by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val micPermissionMsg = stringResource(R.string.mic_permission_required)
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        hasMicPermission = isGranted
+        if (!isGranted) {
+            android.widget.Toast.makeText(context, micPermissionMsg, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
         onResult = { uri ->
@@ -112,7 +158,7 @@ fun ChatDetailScreen(
             }
         }
     )
-    val scannedDevices by chatViewModel.scannedDevices.collectAsState()
+    val scannedDevices by chatViewModel.scannedDevices.collectAsStateWithLifecycle()
 
     val isConnected = connectedDevice != null && connectedDevice!!.address == peerAddress && connectedDevice!!.connectionState == ConnectionState.CONNECTED
     val isConnecting = connectedDevice != null && connectedDevice!!.address == peerAddress && connectedDevice!!.connectionState == ConnectionState.CONNECTING
@@ -125,7 +171,7 @@ fun ChatDetailScreen(
             messages.lastOrNull { !it.isSent }?.senderName ?: peerName
         }
     }
-
+    val coroutineScope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
     // Dialog state for edit/delete message actions
@@ -178,7 +224,7 @@ fun ChatDetailScreen(
                         ) {
                             Icon(
                                 imageVector = peerAvatar.icon,
-                                contentDescription = "Peer Avatar",
+                                contentDescription = stringResource(R.string.peer_avatar),
                                 tint = Color.White,
                                 modifier = Modifier.size(20.dp)
                             )
@@ -219,7 +265,7 @@ fun ChatDetailScreen(
                     IconButton(onClick = onBackClick) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Go Back",
+                            contentDescription = stringResource(R.string.go_back),
                             tint = NearBlack
                         )
                     }
@@ -321,27 +367,38 @@ fun ChatDetailScreen(
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
-                        onClick = {
-                            imagePickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
-                        enabled = isConnected
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.AddCircle,
-                            contentDescription = "Attach File",
-                            tint = if (isConnected) TheMint else LatteDark
+                    if (isSendingImage) {
+                        androidx.compose.material3.CircularProgressIndicator(
+                            modifier = Modifier
+                                .padding(8.dp)
+                                .size(24.dp),
+                            color = TheMint,
+                            strokeWidth = 2.dp
                         )
+                    } else {
+                        IconButton(
+                            onClick = {
+                                imagePickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            enabled = isConnected
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AddCircle,
+                                contentDescription = stringResource(R.string.attach_file),
+                                tint = if (isConnected) TheMint else LatteDark
+                            )
+                        }
                     }
 
                     OutlinedTextField(
                         value = typedText,
                         onValueChange = { chatViewModel.updateTypedText(it) },
                         modifier = Modifier.weight(1f),
-                        placeholder = { Text("Message...", color = NearBlack.copy(alpha = 0.5f)) },
+                        placeholder = { Text(stringResource(R.string.message), color = NearBlack.copy(alpha = 0.5f)) },
                         shape = RoundedCornerShape(24.dp),
+                        enabled = !isSendingImage,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedContainerColor = Color.White,
                             unfocusedContainerColor = Color.White,
@@ -354,26 +411,63 @@ fun ChatDetailScreen(
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(onSend = {
                             chatViewModel.sendCurrentMessage()
-                        }),
-                        enabled = isConnected
+                        })
                     )
 
                     Spacer(modifier = Modifier.width(8.dp))
 
-                    IconButton(
-                        onClick = { chatViewModel.sendCurrentMessage() },
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(if (isConnected && typedText.isNotBlank()) TheMint else LatteDark),
-                        enabled = isConnected && typedText.isNotBlank()
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Send,
-                            contentDescription = "Send Packet",
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
+                    if (typedText.isNotBlank()) {
+                        IconButton(
+                            onClick = { chatViewModel.sendCurrentMessage() },
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(if (!isSendingImage) TheMint else LatteDark),
+                            enabled = !isSendingImage
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                contentDescription = stringResource(R.string.send_packet),
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    } else {
+                        var isPressed by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+                        Box(
+                            contentAlignment = androidx.compose.ui.Alignment.Center,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(if (isConnected && !isSendingImage) (if (isPressed) Color.Red else TheMint) else LatteDark)
+                                .pointerInput(isConnected && !isSendingImage) {
+                                    if (!isConnected || isSendingImage) return@pointerInput
+                                    detectTapGestures(
+                                        onPress = {
+                                            if (!hasMicPermission) {
+                                                permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                return@detectTapGestures
+                                            }
+                                            isPressed = true
+                                            chatViewModel.startRecordingVoiceNote(context)
+                                            val success = tryAwaitRelease()
+                                            isPressed = false
+                                            if (success) {
+                                                chatViewModel.stopRecordingVoiceNote(context)
+                                            } else {
+                                                chatViewModel.cancelRecordingVoiceNote(context)
+                                            }
+                                        }
+                                    )
+                                }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Mic,
+                                contentDescription = "Record Voice Note",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -385,7 +479,7 @@ fun ChatDetailScreen(
                         showEditDialog = false 
                         editingMessage = null
                     },
-                    title = { Text("Edit Message", fontWeight = FontWeight.Bold, color = NearBlack) },
+                    title = { Text(stringResource(R.string.edit_message), fontWeight = FontWeight.Bold, color = NearBlack) },
                     text = {
                         OutlinedTextField(
                             value = editDialogText,
@@ -410,7 +504,7 @@ fun ChatDetailScreen(
                                 editingMessage = null
                             }
                         ) {
-                            Text("Save", color = TheMint, fontWeight = FontWeight.Bold)
+                            Text(stringResource(R.string.save), color = TheMint, fontWeight = FontWeight.Bold)
                         }
                     },
                     dismissButton = {
@@ -420,7 +514,7 @@ fun ChatDetailScreen(
                                 editingMessage = null
                             }
                         ) {
-                            Text("Cancel", color = LatteDark)
+                            Text(stringResource(R.string.cancel), color = LatteDark)
                         }
                     },
                     containerColor = Color.White,
@@ -435,7 +529,7 @@ fun ChatDetailScreen(
                         showDeleteDialog = false 
                         deletingMessage = null
                     },
-                    title = { Text("Delete Message", fontWeight = FontWeight.Bold, color = NearBlack) },
+                    title = { Text(stringResource(R.string.delete_message), fontWeight = FontWeight.Bold, color = NearBlack) },
                     text = { Text("Are you sure you want to delete this message? This action is permanent and cannot be undone locally.", color = NearBlack.copy(alpha = 0.8f)) },
                     confirmButton = {
                         TextButton(
@@ -447,7 +541,7 @@ fun ChatDetailScreen(
                                 deletingMessage = null
                             }
                         ) {
-                            Text("Delete", color = AlertRed, fontWeight = FontWeight.Bold)
+                            Text(stringResource(R.string.delete), color = AlertRed, fontWeight = FontWeight.Bold)
                         }
                     },
                     dismissButton = {
@@ -457,7 +551,7 @@ fun ChatDetailScreen(
                                 deletingMessage = null
                             }
                         ) {
-                            Text("Cancel", color = LatteDark)
+                            Text(stringResource(R.string.cancel), color = LatteDark)
                         }
                     },
                     containerColor = Color.White,
@@ -486,7 +580,7 @@ fun ChatDetailScreen(
                         text = {
                             androidx.compose.foundation.Image(
                                 bitmap = bitmap,
-                                contentDescription = "Full Preview",
+                                contentDescription = stringResource(R.string.full_preview),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(280.dp)
@@ -496,7 +590,7 @@ fun ChatDetailScreen(
                         },
                         confirmButton = {
                             TextButton(onClick = { activePreviewImagePath = null }) {
-                                Text("Close", color = TheMint, fontWeight = FontWeight.Bold)
+                                Text(stringResource(R.string.close), color = TheMint, fontWeight = FontWeight.Bold)
                             }
                         },
                         containerColor = Color.White,
@@ -536,6 +630,9 @@ fun MessageBubble(
     var showContextDropdown by remember { mutableStateOf(false) }
 
     val isImage = message.messageText.startsWith("image:file://")
+    val isAudio = message.messageText.startsWith("audio:file://")
+    
+    val currentContext = androidx.compose.ui.platform.LocalContext.current
     val imageBitmap = remember(message.messageText) {
         try {
             if (isImage) {
@@ -574,11 +671,53 @@ fun MessageBubble(
                         )
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
-                    if (isImage) {
+                    if (isAudio) {
+                        var isPlaying by remember { mutableStateOf(false) }
+                        val mediaPlayer = remember { android.media.MediaPlayer() }
+                        DisposableEffect(Unit) {
+                            onDispose {
+                                mediaPlayer.release()
+                            }
+                        }
+                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            IconButton(onClick = {
+                                if (isPlaying) {
+                                    mediaPlayer.pause()
+                                    isPlaying = false
+                                } else {
+                                    try {
+                                        mediaPlayer.reset()
+                                        val path = message.messageText.substringAfter("audio:file://")
+                                        val file = java.io.File(path)
+                                        if (file.exists()) {
+                                            mediaPlayer.setDataSource(file.absolutePath)
+                                            mediaPlayer.prepare()
+                                            mediaPlayer.start()
+                                            isPlaying = true
+                                            mediaPlayer.setOnCompletionListener {
+                                                isPlaying = false
+                                            }
+                                        } else {
+                                            android.widget.Toast.makeText(currentContext, currentContext.getString(R.string.audio_file_not_found), android.widget.Toast.LENGTH_SHORT).show()
+                                        }
+                                    } catch (e: Exception) {
+                                        e.printStackTrace()
+                                    }
+                                }
+                            }) {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                    contentDescription = stringResource(R.string.play_pause_audio),
+                                    tint = textColor
+                                )
+                            }
+                            Text(stringResource(R.string.voice_note_label), color = textColor, fontSize = 14.sp)
+                        }
+                    } else if (isImage) {
                         if (imageBitmap != null) {
                             androidx.compose.foundation.Image(
                                 bitmap = imageBitmap,
-                                contentDescription = "Image Attachment",
+                                contentDescription = stringResource(R.string.image_attachment),
                                 modifier = Modifier
                                     .fillMaxWidth(0.9f)
                                     .height(160.dp)
@@ -587,8 +726,7 @@ fun MessageBubble(
                                 contentScale = androidx.compose.ui.layout.ContentScale.Crop
                             )
                         } else {
-                            Text(
-                                text = "Image attachment missing",
+                            Text(text = stringResource(R.string.image_attachment_missing),
                                 color = textColor.copy(alpha = 0.6f),
                                 fontSize = 14.sp,
                                 fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
@@ -610,7 +748,7 @@ fun MessageBubble(
                 ) {
                     if (isSent) {
                         DropdownMenuItem(
-                            text = { Text("Edit Message", color = NearBlack) },
+                            text = { Text(stringResource(R.string.edit_message), color = NearBlack) },
                             onClick = {
                                 showContextDropdown = false
                                 onEditClick(message)
@@ -618,7 +756,7 @@ fun MessageBubble(
                         )
                     }
                     DropdownMenuItem(
-                        text = { Text("Delete Message", color = AlertRed) },
+                        text = { Text(stringResource(R.string.delete_message), color = AlertRed) },
                         onClick = {
                             showContextDropdown = false
                             onDeleteClick(message)
@@ -640,12 +778,75 @@ fun MessageBubble(
                 )
                 if (isSent) {
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = if (message.isDelivered) "Delivered" else "Sent",
-                        color = if (message.isDelivered) TheMint else NearBlack.copy(alpha = 0.4f),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                    when (message.messageStatus) {
+                        MessageStatus.SENDING -> {
+                            // Clock: message is in BLE transmit queue
+                            Text(
+                                text = "\u23F3", // hourglass emoji
+                                fontSize = 10.sp,
+                                color = NearBlack.copy(alpha = 0.4f)
+                            )
+                        }
+                        MessageStatus.SENT -> {
+                            // Single grey check: bytes left our radio
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = stringResource(R.string.sent),
+                                tint = NearBlack.copy(alpha = 0.4f),
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                        MessageStatus.DELIVERED -> {
+                            // Double grey checks: peer stored it in DB
+                            Box(modifier = Modifier.width(20.dp).height(14.dp)) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = NearBlack.copy(alpha = 0.45f),
+                                    modifier = Modifier.size(13.dp).align(Alignment.CenterStart)
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = stringResource(R.string.delivered),
+                                    tint = NearBlack.copy(alpha = 0.45f),
+                                    modifier = Modifier.size(13.dp).align(Alignment.CenterEnd)
+                                )
+                            }
+                        }
+                        MessageStatus.READ -> {
+                            // Double mint checks: peer opened the conversation
+                            Box(modifier = Modifier.width(20.dp).height(14.dp)) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = TheMint,
+                                    modifier = Modifier.size(13.dp).align(Alignment.CenterStart)
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = stringResource(R.string.read),
+                                    tint = TheMint,
+                                    modifier = Modifier.size(13.dp).align(Alignment.CenterEnd)
+                                )
+                            }
+                        }
+                        MessageStatus.COURIER_QUEUED -> {
+                            Icon(
+                                imageVector = Icons.Filled.MailOutline,
+                                contentDescription = stringResource(R.string.queued_in_courier),
+                                tint = NearBlack.copy(alpha = 0.4f),
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                        MessageStatus.COURIER_DROPPED -> {
+                            Icon(
+                                imageVector = Icons.Filled.MailOutline,
+                                contentDescription = stringResource(R.string.dropped_by_courier),
+                                tint = TheMint,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
                 }
             }
         }

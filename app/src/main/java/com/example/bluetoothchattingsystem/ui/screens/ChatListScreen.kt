@@ -1,5 +1,9 @@
 package com.example.bluetoothchattingsystem.ui.screens
 
+import com.example.bluetoothchattingsystem.R
+import androidx.compose.ui.res.stringResource
+
+
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
@@ -35,6 +39,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -54,7 +59,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,13 +91,16 @@ import java.util.Locale
 @Composable
 fun ChatListScreen(
     bluetoothViewModel: BluetoothViewModel,
-    onChatClick: (address: String, name: String) -> Unit,
+    chatViewModel: com.example.bluetoothchattingsystem.ui.ChatViewModel = androidx.lifecycle.viewmodel.compose.viewModel(),
+    onChatClick: (String, String) -> Unit,
     onSettingsClick: () -> Unit,
     onScanClick: () -> Unit,
+    onGeoChatClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val lastConversations by bluetoothViewModel.lastConversations.collectAsState()
-    val connectedDevice by bluetoothViewModel.connectedDevice.collectAsState()
+    val lastConversations by bluetoothViewModel.lastConversations.collectAsStateWithLifecycle()
+    val peers by chatViewModel.peers.collectAsStateWithLifecycle()
+    val connectedDevice by bluetoothViewModel.connectedDevice.collectAsStateWithLifecycle()
     
     var searchQuery by remember { mutableStateOf("") }
     var deleteCandidateAddress by remember { mutableStateOf<String?>(null) }
@@ -109,18 +117,24 @@ fun ChatListScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        text = "B-Chat",
+                    Text(text = stringResource(R.string.app_name),
                         color = NearBlack,
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.ExtraBold
                     )
                 },
                 actions = {
+                    IconButton(onClick = onGeoChatClick) {
+                        Icon(
+                            imageVector = Icons.Default.LocationOn,
+                            contentDescription = stringResource(R.string.public_geo_chat),
+                            tint = NearBlack
+                        )
+                    }
                     IconButton(onClick = onSettingsClick) {
                         Icon(
                             imageVector = Icons.Default.Settings,
-                            contentDescription = "Settings",
+                            contentDescription = stringResource(R.string.settings),
                             tint = NearBlack
                         )
                     }
@@ -140,7 +154,7 @@ fun ChatListScreen(
             ) {
                 Icon(
                     imageVector = Icons.Default.Search,
-                    contentDescription = "Scan Devices",
+                    contentDescription = stringResource(R.string.scan_devices),
                     modifier = Modifier.size(24.dp)
                 )
             }
@@ -160,11 +174,11 @@ fun ChatListScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 12.dp)
                     .shadow(elevation = 2.dp, shape = RoundedCornerShape(24.dp)),
-                placeholder = { Text("Search messages...", color = NearBlack.copy(alpha = 0.4f)) },
+                placeholder = { Text(stringResource(R.string.search_messages), color = NearBlack.copy(alpha = 0.4f)) },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Default.Search,
-                        contentDescription = "Search",
+                        contentDescription = stringResource(R.string.search),
                         tint = NearBlack.copy(alpha = 0.4f)
                     )
                 },
@@ -230,7 +244,7 @@ fun ChatListScreen(
                                     }
                                     SwipeToDismissBoxValue.StartToEnd -> {
                                         // Swipe left-to-right: Pin conversation (mock)
-                                        Toast.makeText(context, "Conversation pinned", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, context.getString(R.string.conversation_pinned), Toast.LENGTH_SHORT).show()
                                         false
                                     }
                                     else -> false
@@ -273,9 +287,11 @@ fun ChatListScreen(
                                 }
                             },
                             content = {
+                                val peer = peers.find { it.address == chat.senderAddress }
                                 ChatListItem(
                                     chat = chat,
                                     isConnected = isConnected,
+                                    isFavorite = peer?.isFavorite == true,
                                     onClick = {
                                         onChatClick(chat.senderAddress, chat.senderName)
                                     },
@@ -295,7 +311,7 @@ fun ChatListScreen(
     if (deleteCandidateAddress != null) {
         AlertDialog(
             onDismissRequest = { deleteCandidateAddress = null },
-            title = { Text("Delete Conversation", color = NearBlack, fontWeight = FontWeight.Bold) },
+            title = { Text(stringResource(R.string.delete_conversation), color = NearBlack, fontWeight = FontWeight.Bold) },
             text = { Text("Are you sure you want to delete this conversation? This will clear the chat history locally.", color = NearBlack.copy(alpha = 0.8f)) },
             confirmButton = {
                 TextButton(onClick = {
@@ -304,12 +320,12 @@ fun ChatListScreen(
                     }
                     deleteCandidateAddress = null
                 }) {
-                    Text("Delete", color = AlertRed, fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.delete), color = AlertRed, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { deleteCandidateAddress = null }) {
-                    Text("Cancel", color = LatteDark)
+                    Text(stringResource(R.string.cancel), color = LatteDark)
                 }
             },
             containerColor = Color.White,
@@ -374,6 +390,7 @@ fun AnimatedRadarEmptyState() {
 fun ChatListItem(
     chat: MessageEntity,
     isConnected: Boolean,
+    isFavorite: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -419,7 +436,7 @@ fun ChatListItem(
                 ) {
                     Icon(
                         imageVector = peerAvatar.icon,
-                        contentDescription = "Peer Avatar",
+                        contentDescription = stringResource(R.string.peer_avatar),
                         tint = Color.White,
                         modifier = Modifier.size(24.dp)
                     )
@@ -451,6 +468,15 @@ fun ChatListItem(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
+                        if (isFavorite) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.Default.Star,
+                                contentDescription = stringResource(R.string.favorite),
+                                tint = com.example.bluetoothchattingsystem.theme.TheMint,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = if (isConnected) "Online" else "Offline",

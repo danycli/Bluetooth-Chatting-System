@@ -12,5 +12,7 @@ data class BluetoothDeviceDomain(
     val connectionState: ConnectionState = ConnectionState.DISCONNECTED,
     val isAvailable: Boolean = true,
     val rssi: Int = -70,
-    val avatarId: Int = 1
+    val avatarId: Int = 1,
+    val identityFingerprint: String? = null,
+    val isClient: Boolean = false
 )

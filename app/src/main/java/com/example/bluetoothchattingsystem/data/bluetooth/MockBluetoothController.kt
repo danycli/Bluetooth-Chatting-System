@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -29,6 +30,8 @@ class MockBluetoothController : BluetoothController {
 
     private val _localDeviceName = MutableStateFlow("Mock B-Chat Node")
     override val localDeviceName: StateFlow<String> = _localDeviceName.asStateFlow()
+    private val _errors = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.BUFFERED)
+    override val errors: kotlinx.coroutines.flow.Flow<String> = _errors.receiveAsFlow()
 
     override var onRequestBluetoothEnable: (() -> Unit)? = null
 
@@ -140,4 +143,50 @@ class MockBluetoothController : BluetoothController {
         scanJob?.cancel()
         connectionJob?.cancel()
     }
+
+    // --- Transport Implementation ---
+    override val myPeerID: String
+        get() = "DUMMY_MAC"
+    
+    override val myNickname: String
+        get() = "DUMMY_NAME"
+
+    override fun start() {
+        startDiscovery()
+    }
+
+    override fun stop() {
+        stopDiscovery()
+    }
+    
+    override fun currentPeerSnapshots(): List<com.example.bluetoothchattingsystem.data.bluetooth.TransportPeerSnapshot> {
+        val currentConnected = connectedDevice.value
+        return if (currentConnected != null) {
+            listOf(com.example.bluetoothchattingsystem.data.bluetooth.TransportPeerSnapshot(currentConnected.address, currentConnected.name ?: "Unknown", true, true))
+        } else {
+            emptyList()
+        }
+    }
+
+    override fun isPeerConnected(peerID: String): Boolean {
+        return connectedDevice.value?.address == peerID
+    }
+
+    override fun isPeerReachable(peerID: String): Boolean {
+        return scannedDevices.value.any { it.address == peerID } || isPeerConnected(peerID)
+    }
+
+    override suspend fun sendPublicMessage(content: String) {
+    }
+
+    override suspend fun sendPrivateMessage(
+        content: String,
+        toPeerID: String,
+        recipientNickname: String,
+        messageID: String
+    ): Boolean {
+        if (!isPeerConnected(toPeerID)) return false
+        return sendMessage(content)
+    }
+
 }

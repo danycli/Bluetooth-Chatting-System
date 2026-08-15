@@ -1,5 +1,9 @@
 package com.example.bluetoothchattingsystem
 
+import com.example.bluetoothchattingsystem.R
+import androidx.compose.ui.res.stringResource
+
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -25,7 +29,7 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -58,7 +62,7 @@ import com.example.bluetoothchattingsystem.ui.screens.SettingsScreen
 import com.example.bluetoothchattingsystem.ui.screens.SplashScreen
 
 @Composable
-fun MainNavigation(repository: DataRepository) {
+fun MainNavigation(repository: DataRepository, deepLinkAddress: String? = null) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val appUpdateManager = remember { com.example.bluetoothchattingsystem.data.update.AppUpdateManager(context) }
     val bluetoothViewModel: BluetoothViewModel = viewModel { BluetoothViewModel(repository, appUpdateManager) }
@@ -69,7 +73,15 @@ fun MainNavigation(repository: DataRepository) {
         bluetoothViewModel.checkForUpdates(forceCheck = false)
     }
 
+    // Globally listen for connection errors (e.g. peer goes out of range while chatting)
+    androidx.compose.runtime.LaunchedEffect(bluetoothViewModel) {
+        bluetoothViewModel.connectionErrors.collect { errorMessage ->
+            android.widget.Toast.makeText(context, errorMessage, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
     val backStack = rememberNavBackStack(Splash as NavKey)
+
     val currentKey = backStack.lastOrNull()
 
     // Determine if the current screen should show the bottom navigation bar
@@ -92,8 +104,8 @@ fun MainNavigation(repository: DataRepository) {
                                 backStack.add(ChatList)
                             }
                         },
-                        icon = { Icon(imageVector = Icons.Default.List, contentDescription = "Chats") },
-                        label = { Text("Chats") },
+                        icon = { Icon(imageVector = Icons.Default.List, contentDescription = stringResource(R.string.chats)) },
+                        label = { Text(stringResource(R.string.chats)) },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = TheMint,
                             selectedTextColor = TheMint,
@@ -131,7 +143,7 @@ fun MainNavigation(repository: DataRepository) {
                                 )
                             }
                         },
-                        label = { Text("Nearby") },
+                        label = { Text(stringResource(R.string.nearby)) },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = TheMint,
                             selectedTextColor = TheMint,
@@ -150,8 +162,8 @@ fun MainNavigation(repository: DataRepository) {
                                 backStack.add(Settings)
                             }
                         },
-                        icon = { Icon(imageVector = Icons.Default.Settings, contentDescription = "Settings") },
-                        label = { Text("Settings") },
+                        icon = { Icon(imageVector = Icons.Default.Settings, contentDescription = stringResource(R.string.settings)) },
+                        label = { Text(stringResource(R.string.settings)) },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = TheMint,
                             selectedTextColor = TheMint,
@@ -184,6 +196,9 @@ fun MainNavigation(repository: DataRepository) {
                                 val hasCompletedOnboarding = prefs.getBoolean("has_completed_onboarding", false)
                                 if (hasCompletedOnboarding) {
                                     backStack.add(ChatList)
+                                    if (deepLinkAddress != null) {
+                                        backStack.add(ChatDetail(deepLinkAddress, "Chat"))
+                                    }
                                 } else {
                                     backStack.add(Onboarding)
                                 }
@@ -217,6 +232,9 @@ fun MainNavigation(repository: DataRepository) {
                             onScanClick = {
                                 backStack.removeLastOrNull()
                                 backStack.add(Nearby)
+                            },
+                            onGeoChatClick = {
+                                backStack.add(GeoChat)
                             }
                         )
                     }
@@ -227,6 +245,9 @@ fun MainNavigation(repository: DataRepository) {
                             viewModel = bluetoothViewModel,
                             onDeviceClick = { device ->
                                 backStack.add(ChatDetail(device.address, device.name ?: "Unknown"))
+                            },
+                            onVerifyClick = { address, name, localFingerprint ->
+                                backStack.add(Verification(address, name, localFingerprint))
                             }
                         )
                     }
@@ -253,12 +274,40 @@ fun MainNavigation(repository: DataRepository) {
                             }
                         )
                     }
+
+                    // 7. Verification Route
+                    entry<Verification> { key ->
+                        com.example.bluetoothchattingsystem.ui.screens.VerificationScreen(
+                            peerAddress = key.peerAddress,
+                            peerName = key.peerName,
+                            localFingerprint = key.localFingerprint,
+                            onVerifySuccess = { _ ->
+                                // Trigger DB update for verified status
+                                chatViewModel.markPeerVerified(key.peerAddress)
+                                backStack.removeLastOrNull()
+                            },
+                            onNavigateBack = {
+                                backStack.removeLastOrNull()
+                            }
+                        )
+                    }
+
+                    // 8. Geo Chat Route
+                    entry<GeoChat> { _ ->
+                        val geoChatViewModel: com.example.bluetoothchattingsystem.ui.GeoChatViewModel = viewModel { com.example.bluetoothchattingsystem.ui.GeoChatViewModel(repository) }
+                        com.example.bluetoothchattingsystem.ui.screens.GeoChatScreen(
+                            viewModel = geoChatViewModel,
+                            onNavigateBack = {
+                                backStack.removeLastOrNull()
+                            }
+                        )
+                    }
                 }
             )
 
             // Overlays & Sheets: Pairing Dialog overlays top of any active screen (e.g. Scanning)
-            val pairingDevice by bluetoothViewModel.pairingDevice.collectAsState()
-            val connectedDevice by bluetoothViewModel.connectedDevice.collectAsState()
+            val pairingDevice by bluetoothViewModel.pairingDevice.collectAsStateWithLifecycle()
+            val connectedDevice by bluetoothViewModel.connectedDevice.collectAsStateWithLifecycle()
             
             // Auto transition to Chat Screen once connected
             if (pairingDevice != null && connectedDevice != null && 
@@ -275,14 +324,13 @@ fun MainNavigation(repository: DataRepository) {
             PairingBottomSheet(viewModel = bluetoothViewModel)
 
             // 7. Material 3 In-App Update Dialog
-            val updateInfo by bluetoothViewModel.updateInfo.collectAsState()
+            val updateInfo by bluetoothViewModel.updateInfo.collectAsStateWithLifecycle()
             if (updateInfo != null) {
                 val info = updateInfo!!
                 androidx.compose.material3.AlertDialog(
                     onDismissRequest = { bluetoothViewModel.dismissUpdateDialog() },
                     title = {
-                        Text(
-                            text = "B-Chat Update Available",
+                        Text(text = stringResource(R.string.b_chat_update_available),
                             style = androidx.compose.material3.MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = NearBlack
@@ -324,8 +372,7 @@ fun MainNavigation(repository: DataRepository) {
                             }
 
                             Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "Release Notes:",
+                            Text(text = stringResource(R.string.release_notes),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = NearBlack
@@ -363,14 +410,14 @@ fun MainNavigation(repository: DataRepository) {
                             ),
                             shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp)
                         ) {
-                            Text("Update Now", fontWeight = FontWeight.Bold)
+                            Text(stringResource(R.string.update_now), fontWeight = FontWeight.Bold)
                         }
                     },
                     dismissButton = {
                         androidx.compose.material3.TextButton(
                             onClick = { bluetoothViewModel.dismissUpdateDialog() }
                         ) {
-                            Text("Later", color = LatteDark)
+                            Text(stringResource(R.string.later), color = LatteDark)
                         }
                     },
                     containerColor = Color.White,

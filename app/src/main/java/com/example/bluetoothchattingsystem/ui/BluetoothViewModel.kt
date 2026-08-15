@@ -55,6 +55,7 @@ class BluetoothViewModel(
 
     val scannedDevices: StateFlow<List<BluetoothDeviceDomain>> = repository.scannedDevices
     val connectedDevice: StateFlow<BluetoothDeviceDomain?> = repository.connectedDevice
+    val connectionErrors = repository.errors
     val isBluetoothEnabled: StateFlow<Boolean> = repository.isBluetoothEnabled
     val localDeviceName: StateFlow<String> = repository.localDeviceName
 

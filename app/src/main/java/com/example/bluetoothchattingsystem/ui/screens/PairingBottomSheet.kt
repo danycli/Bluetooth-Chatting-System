@@ -1,5 +1,9 @@
 package com.example.bluetoothchattingsystem.ui.screens
 
+import com.example.bluetoothchattingsystem.R
+import androidx.compose.ui.res.stringResource
+
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -27,7 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,8 +54,8 @@ fun PairingBottomSheet(
     viewModel: BluetoothViewModel,
     modifier: Modifier = Modifier
 ) {
-    val pairingDevice by viewModel.pairingDevice.collectAsState()
-    val connectedDevice by viewModel.connectedDevice.collectAsState()
+    val pairingDevice by viewModel.pairingDevice.collectAsStateWithLifecycle()
+    val connectedDevice by viewModel.connectedDevice.collectAsStateWithLifecycle()
 
     val isVisible = pairingDevice != null
     
@@ -136,7 +140,7 @@ fun PairingSheetContent(
         ) {
             Icon(
                 imageVector = Icons.Default.Info,
-                contentDescription = "Device",
+                contentDescription = stringResource(R.string.device),
                 tint = NearBlack,
                 modifier = Modifier.size(32.dp)
             )
@@ -176,8 +180,7 @@ fun PairingSheetContent(
                     strokeWidth = 3.dp,
                     modifier = Modifier.size(32.dp)
                 )
-                Text(
-                    text = "Connecting...",
+                Text(text = stringResource(R.string.connecting),
                     color = TheMint,
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp
@@ -199,8 +202,7 @@ fun PairingSheetContent(
                         contentColor = Color.White
                     )
                 ) {
-                    Text(
-                        text = "Connect",
+                    Text(text = stringResource(R.string.connect),
                         style = MaterialTheme.typography.labelLarge,
                         fontSize = 15.sp
                     )
@@ -217,8 +219,7 @@ fun PairingSheetContent(
                         contentColor = NearBlack
                     )
                 ) {
-                    Text(
-                        text = "Cancel",
+                    Text(text = stringResource(R.string.cancel),
                         style = MaterialTheme.typography.labelLarge,
                         fontSize = 15.sp
                     )

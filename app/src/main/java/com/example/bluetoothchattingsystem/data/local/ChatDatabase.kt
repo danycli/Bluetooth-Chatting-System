@@ -5,10 +5,12 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 
-@Database(entities = [MessageEntity::class], version = 4, exportSchema = false)
+@Database(entities = [MessageEntity::class, GroupEntity::class, PeerEntity::class], version = 9, exportSchema = false)
 abstract class ChatDatabase : RoomDatabase() {
 
     abstract fun messageDao(): MessageDao
+    abstract fun groupDao(): GroupDao
+    abstract fun peerDao(): PeerDao
 
     companion object {
         @Volatile

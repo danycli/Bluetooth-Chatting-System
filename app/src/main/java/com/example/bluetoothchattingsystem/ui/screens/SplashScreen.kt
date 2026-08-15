@@ -1,4 +1,8 @@
 package com.example.bluetoothchattingsystem.ui.screens
+import com.example.bluetoothchattingsystem.R
+
+import androidx.compose.ui.res.stringResource
+
 
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
@@ -85,8 +89,7 @@ fun SplashScreen(
                     drawPath(path, color = TheMint, style = Stroke(width = 4.dp.toPx()))
                 }
                 Spacer(modifier = Modifier.width(12.dp))
-                Text(
-                    text = "B-Chat",
+                Text(text = stringResource(R.string.app_name),
                     style = MaterialTheme.typography.titleLarge,
                     color = TheMint,
                     fontSize = 36.sp,
@@ -96,8 +99,7 @@ fun SplashScreen(
             
             Spacer(modifier = Modifier.height(8.dp))
             
-            Text(
-                text = "Chat without the internet.",
+            Text(text = stringResource(R.string.chat_without_the_internet),
                 style = MaterialTheme.typography.bodyLarge,
                 color = NearBlack,
                 fontWeight = FontWeight.Medium
@@ -172,7 +174,7 @@ fun BluetoothPulse() {
         ) {
             Image(
                 painter = painterResource(id = com.example.bluetoothchattingsystem.R.drawable.logoo),
-                contentDescription = "App Logo",
+                contentDescription = stringResource(R.string.app_logo),
                 modifier = Modifier
                     .size(64.dp)
                     .clip(CircleShape)

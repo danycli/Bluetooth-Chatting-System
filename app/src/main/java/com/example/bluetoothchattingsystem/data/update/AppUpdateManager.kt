@@ -23,6 +23,23 @@ class AppUpdateManager(
         private const val KEY_CACHED_RELEASE_DATE = "cached_update_release_date"
         private const val KEY_CACHED_DOWNLOAD_URL = "cached_update_download_url"
         private const val CACHE_DURATION_MS = 24 * 60 * 60 * 1000L // 24 hours
+        
+        fun isSemanticUpdateAvailable(installed: String, latest: String): Boolean {
+            val instClean = installed.trim().removePrefix("v").split("-").firstOrNull() ?: ""
+            val latClean = latest.trim().removePrefix("v").split("-").firstOrNull() ?: ""
+
+            val instParts = instClean.split(".").mapNotNull { it.toIntOrNull() }
+            val latParts = latClean.split(".").mapNotNull { it.toIntOrNull() }
+
+            val maxLength = maxOf(instParts.size, latParts.size)
+            for (i in 0 until maxLength) {
+                val instVal = instParts.getOrNull(i) ?: 0
+                val latVal = latParts.getOrNull(i) ?: 0
+                if (latVal > instVal) return true
+                if (instVal > latVal) return false
+            }
+            return false
+        }
     }
 
     suspend fun checkForUpdates(force: Boolean = false): AppUpdateInfo? = withContext(Dispatchers.IO) {
@@ -125,20 +142,4 @@ class AppUpdateManager(
         return false
     }
 
-    fun isSemanticUpdateAvailable(installed: String, latest: String): Boolean {
-        val instClean = installed.trim().removePrefix("v").split("-").firstOrNull() ?: ""
-        val latClean = latest.trim().removePrefix("v").split("-").firstOrNull() ?: ""
-
-        val instParts = instClean.split(".").mapNotNull { it.toIntOrNull() }
-        val latParts = latClean.split(".").mapNotNull { it.toIntOrNull() }
-
-        val maxLength = maxOf(instParts.size, latParts.size)
-        for (i in 0 until maxLength) {
-            val instVal = instParts.getOrNull(i) ?: 0
-            val latVal = latParts.getOrNull(i) ?: 0
-            if (latVal > instVal) return true
-            if (instVal > latVal) return false
-        }
-        return false
-    }
 }

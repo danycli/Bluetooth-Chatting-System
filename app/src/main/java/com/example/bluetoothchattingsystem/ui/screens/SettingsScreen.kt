@@ -1,5 +1,9 @@
 package com.example.bluetoothchattingsystem.ui.screens
 
+import com.example.bluetoothchattingsystem.R
+import androidx.compose.ui.res.stringResource
+
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -58,7 +62,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -116,8 +120,8 @@ fun SettingsScreen(
     onBackClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isBluetoothEnabled by bluetoothViewModel.isBluetoothEnabled.collectAsState()
-    val localDeviceName by bluetoothViewModel.localDeviceName.collectAsState()
+    val isBluetoothEnabled by bluetoothViewModel.isBluetoothEnabled.collectAsStateWithLifecycle()
+    val localDeviceName by bluetoothViewModel.localDeviceName.collectAsStateWithLifecycle()
 
     val context = androidx.compose.ui.platform.LocalContext.current
     val prefs = remember { context.getSharedPreferences("bchat_prefs", android.content.Context.MODE_PRIVATE) }
@@ -155,7 +159,18 @@ fun SettingsScreen(
     var soundAlertsEnabled by remember { mutableStateOf(prefs.getBoolean("settings_sound_alerts", true)) }
     var notificationsEnabled by remember { mutableStateOf(prefs.getBoolean("settings_push_notifications", true)) }
     var autoScanEnabled by remember { mutableStateOf(prefs.getBoolean("settings_auto_scan", false)) }
+    var internetBridgeEnabled by remember { mutableStateOf(prefs.getBoolean("settings_enable_internet_bridge", false)) }
     var showClearConfirmation by remember { mutableStateOf(false) }
+
+    // Media transfer quota — persisted to SharedPreferences; default 25 MB
+    var maxFileSizeMb by remember {
+        mutableStateOf(
+            prefs.getInt(
+                com.example.bluetoothchattingsystem.data.bluetooth.PREF_MAX_FILE_SIZE_MB,
+                com.example.bluetoothchattingsystem.data.bluetooth.DEFAULT_MAX_FILE_SIZE_MB
+            ).toFloat()
+        )
+    }
 
     var manualCheckTriggered by remember { mutableStateOf(false) }
 
@@ -164,8 +179,7 @@ fun SettingsScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        text = "Settings",
+                    Text(text = stringResource(R.string.settings),
                         color = NearBlack,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
@@ -175,7 +189,7 @@ fun SettingsScreen(
                     IconButton(onClick = onBackClick) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Go Back",
+                            contentDescription = stringResource(R.string.go_back),
                             tint = NearBlack
                         )
                     }
@@ -220,7 +234,7 @@ fun SettingsScreen(
                         ) {
                             Icon(
                                 imageVector = currentAvatar.icon,
-                                contentDescription = "Profile Avatar Mockup",
+                                contentDescription = stringResource(R.string.profile_avatar_mockup),
                                 tint = Color.White,
                                 modifier = Modifier.size(28.dp)
                             )
@@ -260,7 +274,7 @@ fun SettingsScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Edit,
-                                contentDescription = "Edit Device Name",
+                                contentDescription = stringResource(R.string.edit_device_name),
                                 tint = TheMint,
                                 modifier = Modifier.size(20.dp)
                             )
@@ -276,7 +290,7 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Bluetooth Hardware", fontSize = 12.sp, color = NearBlack.copy(alpha = 0.6f))
+                        Text(stringResource(R.string.bluetooth_hardware), fontSize = 12.sp, color = NearBlack.copy(alpha = 0.6f))
                         Text(if (isBluetoothEnabled) "Active" else "Disabled", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (isBluetoothEnabled) TheMint else AlertRed)
                     }
                     Spacer(modifier = Modifier.height(6.dp))
@@ -301,7 +315,7 @@ fun SettingsScreen(
                             }
                             mac
                         }
-                        Text("MAC Address", fontSize = 12.sp, color = NearBlack.copy(alpha = 0.6f))
+                        Text(stringResource(R.string.mac_address), fontSize = 12.sp, color = NearBlack.copy(alpha = 0.6f))
                         Text(localMacAddress, fontSize = 12.sp, color = NearBlack)
                     }
                 }
@@ -318,8 +332,7 @@ fun SettingsScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Text(
-                        text = "PREFERENCES",
+                    Text(text = stringResource(R.string.preferences),
                         color = LatteDark,
                         fontWeight = FontWeight.Bold,
                         fontSize = 11.sp,
@@ -333,14 +346,12 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column {
-                            Text(
-                                text = "Push Notifications",
+                            Text(text = stringResource(R.string.push_notifications),
                                 color = NearBlack,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 14.sp
                             )
-                            Text(
-                                text = "Receive alerts on incoming messages",
+                            Text(text = stringResource(R.string.receive_alerts_on_incoming_messages),
                                 color = NearBlack.copy(alpha = 0.5f),
                                 fontSize = 12.sp
                             )
@@ -369,14 +380,12 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column {
-                            Text(
-                                text = "Message Sound Alerts",
+                            Text(text = stringResource(R.string.message_sound_alerts),
                                 color = NearBlack,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 14.sp
                             )
-                            Text(
-                                text = "Play alert sounds for packets",
+                            Text(text = stringResource(R.string.play_alert_sounds_for_packets),
                                 color = NearBlack.copy(alpha = 0.5f),
                                 fontSize = 12.sp
                             )
@@ -405,14 +414,12 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column {
-                            Text(
-                                text = "Auto Scan Nodes",
+                            Text(text = stringResource(R.string.auto_scan_nodes),
                                 color = NearBlack,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 14.sp
                             )
-                            Text(
-                                text = "Automatically discover nearby mesh nodes",
+                            Text(text = stringResource(R.string.automatically_discover_nearby_mesh_nodes),
                                 color = NearBlack.copy(alpha = 0.5f),
                                 fontSize = 12.sp
                             )
@@ -431,10 +438,145 @@ fun SettingsScreen(
                             )
                         )
                     }
+
+                    Spacer(modifier = Modifier.height(1.dp).fillMaxWidth().background(IceLatte))
+
+                    // Internet Bridge Toggle
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(text = "Enable Internet Bridge",
+                                color = NearBlack,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp
+                            )
+                            Text(text = "Offload stuck Courier drops to Nostr relays",
+                                color = NearBlack.copy(alpha = 0.5f),
+                                fontSize = 12.sp
+                            )
+                        }
+                        Switch(
+                            checked = internetBridgeEnabled,
+                            onCheckedChange = { 
+                                internetBridgeEnabled = it 
+                                prefs.edit().putBoolean("settings_enable_internet_bridge", it).apply()
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = TheMint,
+                                uncheckedThumbColor = LatteDark,
+                                uncheckedTrackColor = IceLatte
+                            )
+                        )
+                    }
                 }
             }
 
-            // Section 3: Data Safety Card (Danger Zone)
+            // Section 3: Media Transfer Settings Card
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Email,
+                            contentDescription = null,
+                            tint = TheMint,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(text = stringResource(R.string.media_transfer),
+                            color = TheMint,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            letterSpacing = 0.8.sp
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(text = stringResource(R.string.max_inbound_file_size),
+                                color = NearBlack,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp
+                            )
+                            Text(
+                                text = "Auto-reject files larger than this limit",
+                                color = NearBlack.copy(alpha = 0.5f),
+                                fontSize = 12.sp
+                            )
+                        }
+                        Text(
+                            text = "${maxFileSizeMb.toInt()} MB",
+                            color = TheMint,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    androidx.compose.material3.Slider(
+                        value = maxFileSizeMb,
+                        onValueChange = { maxFileSizeMb = it },
+                        onValueChangeFinished = {
+                            prefs.edit()
+                                .putInt(
+                                    com.example.bluetoothchattingsystem.data.bluetooth.PREF_MAX_FILE_SIZE_MB,
+                                    maxFileSizeMb.toInt()
+                                )
+                                .apply()
+                        },
+                        valueRange = 1f..100f,
+                        steps = 98, // 1 MB steps from 1–100
+                        colors = androidx.compose.material3.SliderDefaults.colors(
+                            thumbColor = TheMint,
+                            activeTrackColor = TheMint,
+                            inactiveTrackColor = IceLatte
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("1 MB", fontSize = 11.sp, color = NearBlack.copy(alpha = 0.4f))
+                        Text("100 MB", fontSize = 11.sp, color = NearBlack.copy(alpha = 0.4f))
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Live disk-space indicator — read usableSpace off the main thread
+                    var usableMb by remember { mutableStateOf(0L) }
+                    androidx.compose.runtime.LaunchedEffect(maxFileSizeMb) {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            usableMb = context.cacheDir.usableSpace / (1024L * 1024L)
+                        }
+                    }
+                    Text(
+                        text = stringResource(R.string.cache_space_format, usableMb),
+                        color = if (usableMb.toFloat() < maxFileSizeMb * 2f) AlertRed else NearBlack.copy(alpha = 0.45f),
+                        fontSize = 12.sp
+                    )
+                }
+            }
+
+            // Section 4: Data Safety Card (Danger Zone)
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -445,8 +587,7 @@ fun SettingsScreen(
                 Column(
                     modifier = Modifier.padding(16.dp)
                 ) {
-                    Text(
-                        text = "DANGER ZONE",
+                    Text(text = stringResource(R.string.danger_zone),
                         color = AlertRed,
                         fontWeight = FontWeight.Bold,
                         fontSize = 11.sp,
@@ -464,8 +605,7 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Wipe Local Mesh Vault",
+                            Text(text = stringResource(R.string.wipe_local_mesh_vault),
                                 color = AlertRed,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 14.sp
@@ -507,8 +647,7 @@ fun SettingsScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "ABOUT B-CHAT",
+                        Text(text = stringResource(R.string.about_b_chat),
                             color = TheMint,
                             fontWeight = FontWeight.Bold,
                             fontSize = 11.sp,
@@ -522,43 +661,43 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Version", fontSize = 13.sp, color = NearBlack.copy(alpha = 0.6f))
+                        Text(stringResource(R.string.version), fontSize = 13.sp, color = NearBlack.copy(alpha = 0.6f))
                         Text(bluetoothViewModel.installedVersionName, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = NearBlack)
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Build Number", fontSize = 13.sp, color = NearBlack.copy(alpha = 0.6f))
+                        Text(stringResource(R.string.build_number), fontSize = 13.sp, color = NearBlack.copy(alpha = 0.6f))
                         Text(installedVersionCode.toString(), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = NearBlack)
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Developer", fontSize = 13.sp, color = NearBlack.copy(alpha = 0.6f))
-                        Text("DeepMind Antigravity", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = NearBlack)
+                        Text(stringResource(R.string.developer), fontSize = 13.sp, color = NearBlack.copy(alpha = 0.6f))
+                        Text(stringResource(R.string.deepmind_antigravity), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = NearBlack)
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("GitHub Source", fontSize = 13.sp, color = NearBlack.copy(alpha = 0.6f))
+                        Text(stringResource(R.string.github_source), fontSize = 13.sp, color = NearBlack.copy(alpha = 0.6f))
                         Text("github.com/danycli/BChat", fontSize = 13.sp, color = TheMint, fontWeight = FontWeight.Bold)
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("License", fontSize = 13.sp, color = NearBlack.copy(alpha = 0.6f))
-                        Text("Apache License 2.0", fontSize = 13.sp, color = NearBlack)
+                        Text(stringResource(R.string.license), fontSize = 13.sp, color = NearBlack.copy(alpha = 0.6f))
+                        Text(stringResource(R.string.apache_license_2_0), fontSize = 13.sp, color = NearBlack)
                     }
 
                     Spacer(modifier = Modifier.height(6.dp))
 
-                    val isCheckingUpdate by bluetoothViewModel.isCheckingUpdate.collectAsState()
-                    val updateCheckError by bluetoothViewModel.updateCheckError.collectAsState()
-                    val updateInfo by bluetoothViewModel.updateInfo.collectAsState()
+                    val isCheckingUpdate by bluetoothViewModel.isCheckingUpdate.collectAsStateWithLifecycle()
+                    val updateCheckError by bluetoothViewModel.updateCheckError.collectAsStateWithLifecycle()
+                    val updateInfo by bluetoothViewModel.updateInfo.collectAsStateWithLifecycle()
 
                     LaunchedEffect(updateCheckError) {
                         if (updateCheckError != null) {
@@ -571,7 +710,7 @@ fun SettingsScreen(
                         if (manualCheckTriggered && !isCheckingUpdate) {
                             manualCheckTriggered = false
                             if (updateInfo == null && updateCheckError == null) {
-                                android.widget.Toast.makeText(context, "B-Chat is up to date", android.widget.Toast.LENGTH_SHORT).show()
+                                android.widget.Toast.makeText(context, context.getString(R.string.b_chat_is_up_to_date), android.widget.Toast.LENGTH_SHORT).show()
                             }
                         }
                     }
@@ -596,9 +735,9 @@ fun SettingsScreen(
                                 strokeWidth = 2.dp
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Checking...", color = Color.White)
+                            Text(stringResource(R.string.checking), color = Color.White)
                         } else {
-                            Text("Check for Updates", color = Color.White, fontWeight = FontWeight.Bold)
+                            Text(stringResource(R.string.check_for_updates), color = Color.White, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -631,14 +770,13 @@ fun SettingsScreen(
 
         AlertDialog(
             onDismissRequest = { showAvatarDialog = false },
-            title = { Text("Choose Profile Avatar", fontWeight = FontWeight.Bold, color = NearBlack) },
+            title = { Text(stringResource(R.string.choose_profile_avatar), fontWeight = FontWeight.Bold, color = NearBlack) },
             text = {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(
-                        text = "Select from 16 default offline mockup icons to customize your profile card.",
+                    Text(text = stringResource(R.string.select_from_16_default_offline_mockup_icons),
                         fontSize = 12.sp,
                         color = NearBlack.copy(alpha = 0.5f),
                         textAlign = TextAlign.Center
@@ -688,7 +826,7 @@ fun SettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showAvatarDialog = false }) {
-                    Text("Close", color = LatteDark)
+                    Text(stringResource(R.string.close), color = LatteDark)
                 }
             },
             containerColor = Color.White,
@@ -700,11 +838,10 @@ fun SettingsScreen(
     if (showEditNameDialog) {
         AlertDialog(
             onDismissRequest = { showEditNameDialog = false },
-            title = { Text("Change Device Name", fontWeight = FontWeight.Bold, color = NearBlack) },
+            title = { Text(stringResource(R.string.change_device_name), fontWeight = FontWeight.Bold, color = NearBlack) },
             text = {
                 Column {
-                    Text(
-                        text = "This updates your system Bluetooth friendly name. Other B-Chat nodes discover you by this name.",
+                    Text(text = stringResource(R.string.this_updates_your_system_bluetooth_friendly_name),
                         fontSize = 12.sp,
                         color = NearBlack.copy(alpha = 0.5f)
                     )
@@ -732,12 +869,12 @@ fun SettingsScreen(
                         showEditNameDialog = false
                     }
                 ) {
-                    Text("Save", color = TheMint, fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.save), color = TheMint, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showEditNameDialog = false }) {
-                    Text("Cancel", color = LatteDark)
+                    Text(stringResource(R.string.cancel), color = LatteDark)
                 }
             },
             containerColor = Color.White,
@@ -749,19 +886,19 @@ fun SettingsScreen(
     if (showClearConfirmation) {
         AlertDialog(
             onDismissRequest = { showClearConfirmation = false },
-            title = { Text("Wipe Local Vault", color = NearBlack, fontWeight = FontWeight.Bold) },
+            title = { Text(stringResource(R.string.wipe_local_vault), color = NearBlack, fontWeight = FontWeight.Bold) },
             text = { Text("Are you sure you want to permanently delete all local messaging databases and keys? This cannot be undone.", color = NearBlack.copy(alpha = 0.8f)) },
             confirmButton = {
                 TextButton(onClick = {
                     bluetoothViewModel.clearAllConversations()
                     showClearConfirmation = false
                 }) {
-                    Text("Clear All", color = AlertRed, fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.clear_all), color = AlertRed, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showClearConfirmation = false }) {
-                    Text("Cancel", color = LatteDark)
+                    Text(stringResource(R.string.cancel), color = LatteDark)
                 }
             },
             containerColor = Color.White,

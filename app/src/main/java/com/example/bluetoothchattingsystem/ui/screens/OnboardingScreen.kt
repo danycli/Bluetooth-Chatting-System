@@ -1,5 +1,9 @@
 package com.example.bluetoothchattingsystem.ui.screens
 
+import com.example.bluetoothchattingsystem.R
+import androidx.compose.ui.res.stringResource
+
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.core.tween
@@ -69,8 +73,7 @@ fun OnboardingScreen(
         ) {
             if (currentSlide < 3) {
                 TextButton(onClick = onFinished) {
-                    Text(
-                        text = "Skip",
+                    Text(text = stringResource(R.string.skip),
                         color = LatteDark,
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp

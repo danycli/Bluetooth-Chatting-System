@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
@@ -44,6 +45,10 @@ import java.util.UUID
 class AndroidBluetoothController(
     private val context: Context
 ) : BluetoothController {
+
+    private val encryptionService by lazy {
+        com.example.bluetoothchattingsystem.data.bluetooth.NoiseEncryptionService()
+    }
 
     private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
     private val bluetoothAdapter: BluetoothAdapter? = bluetoothManager.adapter
@@ -79,6 +84,9 @@ class AndroidBluetoothController(
     )
     override val localDeviceName: StateFlow<String> = _localDeviceName.asStateFlow()
 
+    private val _errors = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.BUFFERED)
+    override val errors: kotlinx.coroutines.flow.Flow<String> = _errors.receiveAsFlow()
+
     override var onRequestBluetoothEnable: (() -> Unit)? = null
 
     private val scope = CoroutineScope(Dispatchers.IO)
@@ -99,20 +107,31 @@ class AndroidBluetoothController(
     // Trackers for signal analysis and automatic sweeps
     private val lastSeenTimestamps = mutableMapOf<String, Long>()
 
-    // Map to reassemble chunked BLE GATT transmissions: transferId -> array of chunks
-    private val incomingTransfers = mutableMapOf<String, Array<String?>>()
+    // ConcurrentHashMap for thread-safe access from multiple Dispatchers.IO coroutines
+    private val incomingTransfers = java.util.concurrent.ConcurrentHashMap<String, Array<String?>>()
+
+    // Token-bucket rate limiter: max 50 packets/sec per peer to prevent flood attacks
+    private val rateLimiter = PacketRateLimiter(capacity = 50, refillRatePerSec = 50)
 
     @Volatile
     private var currentWriteLimit = 20 // Default to 20 bytes (MTU 23) until negotiated
 
     private fun handleChunkedPacket(deviceAddress: String, rawText: String): Boolean {
+        val upperAddress = deviceAddress.uppercase()
         return when {
             rawText.startsWith("__CHUNK_START__|") -> {
                 val parts = rawText.split("|")
                 val transferId = parts.getOrNull(1)
                 val totalChunks = parts.getOrNull(2)?.toIntOrNull()
                 if (transferId != null && totalChunks != null) {
-                    incomingTransfers[transferId] = arrayOfNulls(totalChunks)
+                    // Sanity-cap the total chunk count and concurrent sessions
+                    if (totalChunks > 1000) {
+                        Log.w("BleRateLimit", "Rejected oversized transfer $transferId from $upperAddress ($totalChunks chunks)")
+                    } else if (incomingTransfers.size >= 50) {
+                        Log.w("BleRateLimit", "Rejected transfer $transferId from $upperAddress — too many concurrent sessions")
+                    } else {
+                        incomingTransfers[transferId] = arrayOfNulls(totalChunks)
+                    }
                 }
                 true
             }
@@ -137,10 +156,15 @@ class AndroidBluetoothController(
                     val array = incomingTransfers[transferId]
                     if (array != null && array.all { it != null }) {
                         val fullMessage = array.filterNotNull().joinToString("")
-                        scope.launch {
-                            val consumed = handleIncomingPacket(deviceAddress, fullMessage)
-                            if (!consumed) {
-                                _incomingMessages.emit(fullMessage)
+                        // Gate assembled payload through rate limiter to prevent chunk-splicing bypass
+                        if (!rateLimiter.allow(upperAddress)) {
+                            Log.w("BleRateLimit", "Dropped assembled chunk payload from $upperAddress — quota exceeded")
+                        } else {
+                            scope.launch {
+                                val consumed = handleIncomingPacket(upperAddress, fullMessage)
+                                if (!consumed) {
+                                    _incomingMessages.emit(fullMessage)
+                                }
                             }
                         }
                     }
@@ -176,6 +200,14 @@ class AndroidBluetoothController(
             val rssi = result.rssi
             val address = device.address.uppercase()
 
+            // Extract Signed Presence Fingerprint
+            val manufacturerData = scanRecord?.getManufacturerSpecificData(0xFFFF)
+            val fingerprintHex = if (manufacturerData != null && manufacturerData.size >= 8) {
+                manufacturerData.copyOfRange(0, 8).joinToString("") { "%02x".format(it) }
+            } else {
+                null
+            }
+
             val now = System.currentTimeMillis()
             lastSeenTimestamps[address] = now
 
@@ -185,7 +217,8 @@ class AndroidBluetoothController(
                 address = address,
                 connectionState = if (_connectedDevice.value?.address == address) _connectedDevice.value!!.connectionState else ConnectionState.DISCONNECTED,
                 rssi = rssi,
-                avatarId = avatarId
+                avatarId = avatarId,
+                identityFingerprint = fingerprintHex
             )
 
             _scannedDevices.update { list ->
@@ -207,18 +240,21 @@ class AndroidBluetoothController(
             val upperAddress = device.address.uppercase()
             Log.d("GattServer", "onConnectionStateChange: device=$upperAddress, newState=$newState, status=$status")
             if (newState == BluetoothProfile.STATE_CONNECTED) {
-                val scannedInfo = _scannedDevices.value.find { it.address.equals(upperAddress, ignoreCase = true) }
-                val domainDevice = BluetoothDeviceDomain(
-                    name = scannedInfo?.name ?: device.name?.split("|")?.firstOrNull() ?: "B-Chat Node",
-                    address = upperAddress,
-                    connectionState = ConnectionState.CONNECTED,
-                    avatarId = scannedInfo?.avatarId ?: device.name?.split("|")?.getOrNull(1)?.toIntOrNull() ?: 1
-                )
-                _connectedDevice.value = domainDevice
+                // A device connected to our GATT Server (e.g. a laptop probing, or a B-Chat node)
+                // We save activeGattDevice so we can notify them, but we DO NOT set _connectedDevice.value yet!
+                // _connectedDevice.value will be set ONLY when they send a valid __PROFILE_SYNC__| packet.
+                // This prevents continuous notification loops from non-app devices (like laptops) that connect and drop.
                 activeGattDevice = device
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                if (status != android.bluetooth.BluetoothGatt.GATT_SUCCESS) {
+                    _errors.trySend("Peer disconnected unexpectedly (Code: $status).")
+                }
+                rateLimiter.removePeer(upperAddress)
                 if (_connectedDevice.value?.address?.equals(upperAddress, ignoreCase = true) == true) {
                     _connectedDevice.value = null
+                    activeGattDevice = null
+                } else if (activeGattDevice?.address?.equals(upperAddress, ignoreCase = true) == true) {
+                    // It was a probing device that disconnected before profile sync
                     activeGattDevice = null
                 }
             }
@@ -240,20 +276,26 @@ class AndroidBluetoothController(
             value: ByteArray?
         ) {
             super.onCharacteristicWriteRequest(device, requestId, characteristic, preparedWrite, responseNeeded, offset, value)
+            // Always acknowledge the GATT write first to keep the connection healthy
+            if (responseNeeded) {
+                gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
+            }
             if (value != null) {
                 val message = String(value, Charsets.UTF_8)
+                val peerAddress = device.address.uppercase()
+                if (!rateLimiter.allow(peerAddress)) {
+                    Log.w("BleRateLimit", "Dropped packet from $peerAddress — quota exceeded")
+                    return
+                }
                 scope.launch {
-                    val consumedByChunking = handleChunkedPacket(device.address, message)
+                    val consumedByChunking = handleChunkedPacket(peerAddress, message)
                     if (!consumedByChunking) {
-                        val consumed = handleIncomingPacket(device.address, message)
+                        val consumed = handleIncomingPacket(peerAddress, message)
                         if (!consumed) {
                             _incomingMessages.emit(message)
                         }
                     }
                 }
-            }
-            if (responseNeeded) {
-                gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
             }
         }
 
@@ -293,6 +335,10 @@ class AndroidBluetoothController(
                 Log.d("GattClient", "Connected. Requesting MTU of 517...")
                 gatt.requestMtu(517)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                if (status != android.bluetooth.BluetoothGatt.GATT_SUCCESS) {
+                    _errors.trySend("Connection failed or dropped (Code: $status).")
+                }
+                rateLimiter.removePeer(upperAddress)
                 activeGattClient?.close()
                 activeGattClient = null
                 _connectedDevice.value = null
@@ -331,7 +377,8 @@ class AndroidBluetoothController(
                     name = scannedInfo?.name ?: gatt.device.name?.split("|")?.firstOrNull() ?: "B-Chat Node",
                     address = upperAddress,
                     connectionState = ConnectionState.CONNECTED,
-                    avatarId = scannedInfo?.avatarId ?: gatt.device.name?.split("|")?.getOrNull(1)?.toIntOrNull() ?: 1
+                    avatarId = scannedInfo?.avatarId ?: gatt.device.name?.split("|")?.getOrNull(1)?.toIntOrNull() ?: 1,
+                    isClient = true
                 )
                 _connectedDevice.value = domainDevice
                 activeGattDevice = gatt.device
@@ -361,10 +408,15 @@ class AndroidBluetoothController(
             val value = characteristic.value
             if (value != null) {
                 val message = String(value, Charsets.UTF_8)
+                val peerAddress = gatt.device.address.uppercase()
+                if (!rateLimiter.allow(peerAddress)) {
+                    Log.w("BleRateLimit", "Dropped notification from $peerAddress — quota exceeded")
+                    return
+                }
                 scope.launch {
-                    val consumedByChunking = handleChunkedPacket(gatt.device.address, message)
+                    val consumedByChunking = handleChunkedPacket(peerAddress, message)
                     if (!consumedByChunking) {
-                        val consumed = handleIncomingPacket(gatt.device.address, message)
+                        val consumed = handleIncomingPacket(peerAddress, message)
                         if (!consumed) {
                             _incomingMessages.emit(message)
                         }
@@ -438,6 +490,7 @@ class AndroidBluetoothController(
         } catch (e: Exception) {
             Log.e("BluetoothController", "BLE GATT client connection failed", e)
             _connectedDevice.value = null
+            _errors.trySend("Failed to establish Bluetooth connection.")
         }
     }
 
@@ -674,11 +727,21 @@ class AndroidBluetoothController(
             .setConnectable(true)
             .build()
 
+        // Generate Signed Presence Payload (Whitepaper Phase 1)
+        // We use a truncated fingerprint and signature to fit within the 31-byte BLE legacy advertising limit.
+        val pubKey = encryptionService.getPublicIdentityKey().encoded
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        val fingerprint = md.digest(pubKey).copyOf(8)
+        val fullSignature = encryptionService.signData(fingerprint)
+        val truncatedSignature = fullSignature.copyOf(12) // Truncated to 12 bytes to exactly fit 31-byte limit (3 Flags + 4 UUID + 24 Manuf)
+        val signedPresencePayload = fingerprint + truncatedSignature
+
         val data = AdvertiseData.Builder()
             .setIncludeDeviceName(false) // Save space inside the primary packet
             .addServiceUuid(ParcelUuid(serviceUuid))
+            .addManufacturerData(0xFFFF, signedPresencePayload)
             .build()
-
+            
         val scanResponse = AdvertiseData.Builder()
             .setIncludeDeviceName(true) // Include the name inside scan response data
             .build()
@@ -751,4 +814,50 @@ class AndroidBluetoothController(
             }
         }
     }
+
+    // --- Transport Implementation ---
+    override val myPeerID: String
+        get() = "DUMMY_MAC"
+    
+    override val myNickname: String
+        get() = "DUMMY_NAME"
+
+    override fun start() {
+        startDiscovery()
+    }
+
+    override fun stop() {
+        stopDiscovery()
+    }
+    
+    override fun currentPeerSnapshots(): List<com.example.bluetoothchattingsystem.data.bluetooth.TransportPeerSnapshot> {
+        val currentConnected = connectedDevice.value
+        return if (currentConnected != null) {
+            listOf(com.example.bluetoothchattingsystem.data.bluetooth.TransportPeerSnapshot(currentConnected.address, currentConnected.name ?: "Unknown", true, true))
+        } else {
+            emptyList()
+        }
+    }
+
+    override fun isPeerConnected(peerID: String): Boolean {
+        return connectedDevice.value?.address == peerID
+    }
+
+    override fun isPeerReachable(peerID: String): Boolean {
+        return scannedDevices.value.any { it.address == peerID } || isPeerConnected(peerID)
+    }
+
+    override suspend fun sendPublicMessage(content: String) {
+    }
+
+    override suspend fun sendPrivateMessage(
+        content: String,
+        toPeerID: String,
+        recipientNickname: String,
+        messageID: String
+    ): Boolean {
+        if (!isPeerConnected(toPeerID)) return false
+        return sendMessage(content)
+    }
+
 }

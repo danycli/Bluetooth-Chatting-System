@@ -9,11 +9,13 @@ import com.example.bluetoothchattingsystem.data.bluetooth.ConnectionState
 import com.example.bluetoothchattingsystem.data.local.MessageEntity
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
@@ -26,6 +28,7 @@ class ChatViewModel(
 
     private val _selectedAddress = MutableStateFlow<String?>(null)
     private var reconnectJob: Job? = null
+
     
     val connectedDevice: StateFlow<BluetoothDeviceDomain?> = repository.connectedDevice
     val scannedDevices: StateFlow<List<BluetoothDeviceDomain>> = repository.scannedDevices
@@ -37,8 +40,17 @@ class ChatViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val lastMessages = repository.lastMessages.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+    val peers = repository.allPeers.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
     private val _typedText = MutableStateFlow("")
     val typedText: StateFlow<String> = _typedText.asStateFlow()
+
+    private val _isSendingImage = MutableStateFlow(false)
+    val isSendingImage: StateFlow<Boolean> = _isSendingImage.asStateFlow()
+
+    private val _errorEvent = Channel<String>(Channel.BUFFERED)
+    val errorEvent = _errorEvent.receiveAsFlow()
 
     fun setPeerAddress(address: String) {
         _selectedAddress.value = address
@@ -92,10 +104,26 @@ class ChatViewModel(
         if (text.isEmpty()) return
         
         viewModelScope.launch {
-            val success = repository.sendChatMessage(text)
-            if (success) {
-                _typedText.value = ""
+            val isConnected = connectedDevice.value != null && connectedDevice.value?.address == _selectedAddress.value
+            if (isConnected) {
+                val success = repository.sendChatMessage(text)
+                if (success) {
+                    _typedText.value = ""
+                }
+            } else {
+                val peerAddress = _selectedAddress.value ?: return@launch
+                val success = repository.sendOfflineCourierMessage(peerAddress, text)
+                if (success) {
+                    _typedText.value = ""
+                }
             }
+        }
+    }
+
+    fun sendCourierDrop(recipientAddress: String, text: String) {
+        if (text.isBlank()) return
+        viewModelScope.launch {
+            repository.sendOfflineCourierMessage(recipientAddress, text)
         }
     }
 
@@ -114,12 +142,32 @@ class ChatViewModel(
         }
     }
 
+    fun markPeerVerified(address: String) {
+        viewModelScope.launch {
+            repository.markPeerVerified(address, true)
+        }
+    }
+
+    fun togglePeerFavorite(address: String) {
+        viewModelScope.launch {
+            repository.togglePeerFavorite(address, true)
+        }
+    }
+
+    fun togglePeerBlocked(address: String) {
+        viewModelScope.launch {
+            repository.togglePeerBlocked(address, true)
+        }
+    }
+
     fun sendImageMessage(uri: android.net.Uri, context: android.content.Context) {
+        val appContext = context.applicationContext
+        _isSendingImage.value = true
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {
-                val inputStream = context.contentResolver.openInputStream(uri)
-                val originalBitmap = android.graphics.BitmapFactory.decodeStream(inputStream)
-                inputStream?.close()
+                val originalBitmap = appContext.contentResolver.openInputStream(uri)?.use { inputStream ->
+                    android.graphics.BitmapFactory.decodeStream(inputStream)
+                }
 
                 if (originalBitmap != null) {
                     val maxDimension = 300
@@ -141,15 +189,34 @@ class ChatViewModel(
 
                     val base64Data = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
                     repository.sendImageChatMessage(base64Data)
+                } else {
+                    Log.e("ChatViewModel", "Failed to decode image: bitmap is null")
+                    _errorEvent.send("Failed to process image: invalid format or corrupted file.")
                 }
             } catch (e: Exception) {
                 Log.e("ChatViewModel", "Failed to process and send image", e)
+                _errorEvent.send("Failed to process image: ${e.localizedMessage ?: "Unknown error"}")
+            } finally {
+                _isSendingImage.value = false
             }
         }
+    }
+
+    fun startRecordingVoiceNote(context: android.content.Context) {
+        repository.startLiveAudioStream()
+    }
+
+    fun stopRecordingVoiceNote(context: android.content.Context) {
+        repository.stopLiveAudioStream()
+    }
+
+    fun cancelRecordingVoiceNote(context: android.content.Context) {
+        repository.stopLiveAudioStream()
     }
 
     override fun onCleared() {
         super.onCleared()
         reconnectJob?.cancel()
+        repository.stopLiveAudioStream()
     }
 }
