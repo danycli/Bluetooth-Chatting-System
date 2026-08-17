@@ -242,7 +242,10 @@ fun NearbyScreen(
                         ) {
                             items(scannedDevices) { device ->
                                 val currentConnected = connectedDevice
-                                val isThisConnected = currentConnected != null && currentConnected.address == device.address
+                                val isThisConnected = currentConnected != null && (
+                                    currentConnected.address.equals(device.address, ignoreCase = true) || 
+                                    (currentConnected.name != null && device.name != null && currentConnected.name.startsWith(device.name) && currentConnected.avatarId == device.avatarId)
+                                )
                                 val deviceWithConnectionState = if (isThisConnected) currentConnected!! else device
                                 val peer = peers.find { it.address == deviceWithConnectionState.address }
                                 val isTrusted = peer?.isFavorite == true

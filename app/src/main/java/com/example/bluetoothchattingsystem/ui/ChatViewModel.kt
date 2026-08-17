@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.bluetoothchattingsystem.data.DataRepository
 import com.example.bluetoothchattingsystem.data.bluetooth.BluetoothDeviceDomain
 import com.example.bluetoothchattingsystem.data.bluetooth.ConnectionState
+import com.example.bluetoothchattingsystem.data.bluetooth.VoiceNoteRecorder
 import com.example.bluetoothchattingsystem.data.local.MessageEntity
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -28,6 +30,7 @@ class ChatViewModel(
 
     private val _selectedAddress = MutableStateFlow<String?>(null)
     private var reconnectJob: Job? = null
+    private var voiceNoteRecorder: VoiceNoteRecorder? = null
 
     
     val connectedDevice: StateFlow<BluetoothDeviceDomain?> = repository.connectedDevice
@@ -55,6 +58,7 @@ class ChatViewModel(
     fun setPeerAddress(address: String) {
         _selectedAddress.value = address
         repository.activeChatAddress = address
+        repository.clearNotificationForAddress(address)
         viewModelScope.launch {
             repository.markConversationAsRead(address)
         }
@@ -72,27 +76,57 @@ class ChatViewModel(
     fun monitorAndReconnect(peerAddress: String, peerName: String) {
         reconnectJob?.cancel()
         reconnectJob = viewModelScope.launch {
-            repository.connectedDevice.collect { device ->
-                val isTargetDevice = device?.address == peerAddress
+            var currentBackoff = 3000L
+            repository.connectedDevice.collectLatest { device ->
+                val isTargetDevice = device?.address?.equals(peerAddress, ignoreCase = true) == true
                 val isConnected = isTargetDevice && device?.connectionState == ConnectionState.CONNECTED
                 val isConnecting = isTargetDevice && device?.connectionState == ConnectionState.CONNECTING
                 
+                if (isConnected) {
+                    currentBackoff = 3000L // Reset backoff on success
+                    return@collectLatest
+                }
+                
                 if (!isConnected && !isConnecting) {
-                    // Back-off 3 seconds before attempting reconnect
-                    delay(3000)
+                    // Check abort conditions
+                    val bluetoothEnabled = repository.isBluetoothEnabled.value
+                    val isCurrentChat = _selectedAddress.value == peerAddress
+                    val isBlocked = peers.value.find { it.address == peerAddress }?.isBlocked == true
+                    
+                    if (!bluetoothEnabled || !isCurrentChat || isBlocked) {
+                        return@collectLatest // Abort retries
+                    }
+                    
+                    // Back-off with jitter
+                    val jitter = (Math.random() * 1000).toLong()
+                    delay(currentBackoff + jitter)
                     
                     val currentDevice = repository.connectedDevice.value
-                    val stillDisconnected = currentDevice?.address != peerAddress || 
+                    val stillDisconnected = currentDevice?.address?.equals(peerAddress, ignoreCase = true) != true || 
                             currentDevice.connectionState == ConnectionState.DISCONNECTED
                             
-                    if (stillDisconnected) {
-                        Log.d("ChatViewModel", "Auto-reconnecting to $peerAddress ($peerName)...")
+                    val myMac = repository.myMacAddress.uppercase()
+                    val theirMac = peerAddress.uppercase()
+                    val isInitiator = myMac > theirMac
+                            
+                    if (stillDisconnected && isInitiator) {
+                        // Re-check abort conditions after delay
+                        val isCurrentChatPostDelay = _selectedAddress.value == peerAddress
+                        val isBlockedPostDelay = peers.value.find { it.address == peerAddress }?.isBlocked == true
+                        if (!repository.isBluetoothEnabled.value || !isCurrentChatPostDelay || isBlockedPostDelay) {
+                            return@collectLatest
+                        }
+                    
+                        Log.d("ChatViewModel", "Auto-reconnecting to $peerAddress ($peerName) after ${currentBackoff}ms...")
                         val targetDomainDevice = BluetoothDeviceDomain(
                             name = peerName,
                             address = peerAddress,
                             connectionState = ConnectionState.DISCONNECTED
                         )
                         repository.connect(targetDomainDevice)
+                        
+                        // Exponentially increase backoff (up to 60 seconds)
+                        currentBackoff = (currentBackoff * 2).coerceAtMost(60000L)
                     }
                 }
             }
@@ -104,7 +138,7 @@ class ChatViewModel(
         if (text.isEmpty()) return
         
         viewModelScope.launch {
-            val isConnected = connectedDevice.value != null && connectedDevice.value?.address == _selectedAddress.value
+            val isConnected = connectedDevice.value != null && connectedDevice.value?.address?.equals(_selectedAddress.value, ignoreCase = true) == true
             if (isConnected) {
                 val success = repository.sendChatMessage(text)
                 if (success) {
@@ -170,7 +204,7 @@ class ChatViewModel(
                 }
 
                 if (originalBitmap != null) {
-                    val maxDimension = 300
+                    val maxDimension = 1024
                     val width = originalBitmap.width
                     val height = originalBitmap.height
                     val (newWidth, newHeight) = if (width > height) {
@@ -183,7 +217,7 @@ class ChatViewModel(
                     val resizedBitmap = android.graphics.Bitmap.createScaledBitmap(originalBitmap, newWidth, newHeight, true)
 
                     val outputStream = java.io.ByteArrayOutputStream()
-                    resizedBitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 70, outputStream)
+                    resizedBitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, outputStream)
                     val bytes = outputStream.toByteArray()
                     outputStream.close()
 
@@ -202,16 +236,41 @@ class ChatViewModel(
         }
     }
 
-    fun startRecordingVoiceNote(context: android.content.Context) {
+    fun startLivePtt(context: android.content.Context) {
         repository.startLiveAudioStream()
     }
 
-    fun stopRecordingVoiceNote(context: android.content.Context) {
+    fun stopLivePtt(context: android.content.Context) {
         repository.stopLiveAudioStream()
     }
 
-    fun cancelRecordingVoiceNote(context: android.content.Context) {
-        repository.stopLiveAudioStream()
+    fun startVoiceNoteFile(context: android.content.Context) {
+        if (voiceNoteRecorder == null) {
+            voiceNoteRecorder = com.example.bluetoothchattingsystem.data.bluetooth.VoiceNoteRecorder(context.applicationContext)
+        }
+        voiceNoteRecorder?.startRecording()
+    }
+
+    fun stopVoiceNoteAndSend(context: android.content.Context) {
+        val file = voiceNoteRecorder?.stopRecording()
+        if (file != null && file.exists()) {
+            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                try {
+                    val bytes = file.readBytes()
+                    val base64Data = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                    repository.sendAudioChatMessage(base64Data)
+                } catch (e: Exception) {
+                    android.util.Log.e("ChatViewModel", "Failed to encode voice note", e)
+                }
+            }
+        }
+    }
+
+    fun cancelVoiceNoteFile(context: android.content.Context) {
+        val file = voiceNoteRecorder?.stopRecording()
+        if (file != null && file.exists()) {
+            file.delete()
+        }
     }
 
     override fun onCleared() {

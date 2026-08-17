@@ -52,6 +52,14 @@ class AndroidBluetoothController(
 
     private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
     private val bluetoothAdapter: BluetoothAdapter? = bluetoothManager.adapter
+    
+    private val BluetoothAdapter?.isAdapterEnabledSafe: Boolean
+        get() = try { 
+            this?.isEnabled == true 
+        } catch (e: Exception) { 
+            Log.e("BleController", "SecurityException checking isEnabled, assuming true", e)
+            true 
+        }
 
     private val _scannedDevices = MutableStateFlow<List<BluetoothDeviceDomain>>(emptyList())
     override val scannedDevices: StateFlow<List<BluetoothDeviceDomain>> = _scannedDevices.asStateFlow()
@@ -93,16 +101,17 @@ class AndroidBluetoothController(
     private var sweeperJob: Job? = null
     private var isScanning = false
 
-    // BLE Service and Characteristic UUIDs (SPP equivalent services)
-    private val serviceUuid = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
-    private val writeCharUuid = UUID.fromString("00001102-0000-1000-8000-00805F9B34FB")
-    private val notifyCharUuid = UUID.fromString("00001103-0000-1000-8000-00805F9B34FB")
+    // BLE Service and Characteristic UUIDs
+    private val serviceUuid = UUID.fromString("A1B2C3D4-E5F6-47A8-B9C0-D1E2F3A4B5C6")
+    private val writeCharUuid = UUID.fromString("A1B2C3D4-E5F6-47A8-B9C0-D1E2F3A4B5C7")
+    private val notifyCharUuid = UUID.fromString("A1B2C3D4-E5F6-47A8-B9C0-D1E2F3A4B5C8")
     private val cccdUuid = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
     // BLE Components
     private var gattServer: BluetoothGattServer? = null
     private var activeGattClient: BluetoothGatt? = null
     private var activeGattDevice: BluetoothDevice? = null
+    private var isAdvertising = false
 
     // Trackers for signal analysis and automatic sweeps
     private val lastSeenTimestamps = mutableMapOf<String, Long>()
@@ -127,9 +136,12 @@ class AndroidBluetoothController(
                     // Sanity-cap the total chunk count and concurrent sessions
                     if (totalChunks > 1000) {
                         Log.w("BleRateLimit", "Rejected oversized transfer $transferId from $upperAddress ($totalChunks chunks)")
-                    } else if (incomingTransfers.size >= 50) {
-                        Log.w("BleRateLimit", "Rejected transfer $transferId from $upperAddress — too many concurrent sessions")
                     } else {
+                        if (incomingTransfers.size >= 50) {
+                            Log.w("BleRateLimit", "Transfer limit reached. Evicting an old transfer session to accept $transferId")
+                            // Evict arbitrary old entry to prevent complete lockup on packet loss
+                            incomingTransfers.keys.firstOrNull()?.let { incomingTransfers.remove(it) }
+                        }
                         incomingTransfers[transferId] = arrayOfNulls(totalChunks)
                     }
                 }
@@ -193,29 +205,61 @@ class AndroidBluetoothController(
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             super.onScanResult(callbackType, result)
             val device = result.device
-            val scanRecord = result.scanRecord
-            val rawName = scanRecord?.deviceName ?: device.name ?: "Unnamed Device"
+            val scanRecord = result.scanRecord ?: return
+
+            // MANUAL FILTER: Bypass buggy Android OS hardware-offloaded scan filters by matching the service UUID manually here.
+            val serviceUuids = scanRecord.serviceUuids
+            if (serviceUuids == null || !serviceUuids.contains(ParcelUuid(serviceUuid))) {
+                return
+            }
+
+            // Extract Profile Name from 16-bit Service Data (0xBEEF)
+            val nameUuid = ParcelUuid(UUID.fromString("0000BEEF-0000-1000-8000-00805F9B34FB"))
+            val nameBytes = scanRecord.getServiceData(nameUuid)
+            val broadcastName = nameBytes?.let { String(it, Charsets.UTF_8) }
+
+            val rawName = try {
+                broadcastName ?: scanRecord?.deviceName ?: device.name ?: "B-Chat Node"
+            } catch (e: Exception) {
+                "B-Chat Node"
+            }
             val cleanName = if (rawName.contains("|")) rawName.split("|").firstOrNull() ?: "B-Chat Node" else rawName
             val avatarId = if (rawName.contains("|")) rawName.split("|").getOrNull(1)?.toIntOrNull() ?: 1 else 1
             val rssi = result.rssi
             val address = device.address.uppercase()
 
-            // Extract Signed Presence Fingerprint
-            val manufacturerData = scanRecord?.getManufacturerSpecificData(0xFFFF)
-            val fingerprintHex = if (manufacturerData != null && manufacturerData.size >= 8) {
-                manufacturerData.copyOfRange(0, 8).joinToString("") { "%02x".format(it) }
+            // Extract Signed Presence Fingerprint from 16-bit Service Data (0xFECA)
+            val fingerprintUuid = ParcelUuid(UUID.fromString("0000FECA-0000-1000-8000-00805F9B34FB"))
+            val serviceData = scanRecord.getServiceData(fingerprintUuid)
+            val fingerprintHex = if (serviceData != null && serviceData.size >= 8) {
+                serviceData.copyOfRange(0, 8).joinToString("") { "%02x".format(it) }
             } else {
-                null
+                // Fallback to legacy Bitchat 128-bit fingerprint if present
+                val legacyData = scanRecord.getServiceData(ParcelUuid(serviceUuid))
+                if (legacyData != null && legacyData.size >= 8) {
+                    legacyData.copyOfRange(0, 8).joinToString("") { "%02x".format(it) }
+                } else null
             }
 
             val now = System.currentTimeMillis()
             lastSeenTimestamps[address] = now
 
-            val existingIndex = _scannedDevices.value.indexOfFirst { it.address == address }
+            val isConnected = _connectedDevice.value?.let { current ->
+                current.address == address || (current.name?.startsWith(cleanName) == true && current.avatarId == avatarId)
+            } == true
+
+            val existingIndex = _scannedDevices.value.indexOfFirst { 
+                it.address.equals(address, ignoreCase = true) || 
+                (isConnected && it.name?.startsWith(cleanName) == true && it.avatarId == avatarId)
+            }
+            
+            val existingEntry = if (existingIndex >= 0) _scannedDevices.value[existingIndex] else null
+            val actualAddressToKeep = if (isConnected && existingEntry != null) existingEntry.address else address
+
             val updatedDevice = BluetoothDeviceDomain(
                 name = cleanName,
-                address = address,
-                connectionState = if (_connectedDevice.value?.address == address) _connectedDevice.value!!.connectionState else ConnectionState.DISCONNECTED,
+                address = actualAddressToKeep,
+                connectionState = if (isConnected) _connectedDevice.value!!.connectionState else ConnectionState.DISCONNECTED,
                 rssi = rssi,
                 avatarId = avatarId,
                 identityFingerprint = fingerprintHex
@@ -253,6 +297,9 @@ class AndroidBluetoothController(
                 if (_connectedDevice.value?.address?.equals(upperAddress, ignoreCase = true) == true) {
                     _connectedDevice.value = null
                     activeGattDevice = null
+                    _scannedDevices.update { list ->
+                        list.map { if (it.address == upperAddress) it.copy(connectionState = ConnectionState.DISCONNECTED) else it }
+                    }
                 } else if (activeGattDevice?.address?.equals(upperAddress, ignoreCase = true) == true) {
                     // It was a probing device that disconnected before profile sync
                     activeGattDevice = null
@@ -315,9 +362,10 @@ class AndroidBluetoothController(
             
             // Client registered for notifications. Send Server's profile sync payload immediately.
             val prefs = context.getSharedPreferences("bchat_prefs", Context.MODE_PRIVATE)
-            val localName = _localDeviceName.value
+            val displayName = prefs.getString("settings_display_name", "") ?: ""
+            val localName = if (displayName.isBlank()) _localDeviceName.value else displayName
             val localAvatarId = prefs.getInt("profile_avatar_id", 1)
-            val profilePacket = "__PROFILE_SYNC__|$localName|$localAvatarId"
+            val profilePacket = "__PROFILE_SYNC__|$localName|$localAvatarId|${getMyFingerprintHex()}"
             scope.launch {
                 delay(500)
                 sendMessage(profilePacket)
@@ -342,6 +390,9 @@ class AndroidBluetoothController(
                 activeGattClient?.close()
                 activeGattClient = null
                 _connectedDevice.value = null
+                _scannedDevices.update { list ->
+                    list.map { if (it.address == upperAddress) it.copy(connectionState = ConnectionState.DISCONNECTED) else it }
+                }
             }
         }
 
@@ -382,6 +433,10 @@ class AndroidBluetoothController(
                 )
                 _connectedDevice.value = domainDevice
                 activeGattDevice = gatt.device
+                
+                _scannedDevices.update { list ->
+                    list.map { if (it.address == upperAddress) it.copy(connectionState = ConnectionState.CONNECTED) else it }
+                }
             } else {
                 Log.e("GattClient", "Service discovery failed with status $status")
                 disconnect()
@@ -393,9 +448,10 @@ class AndroidBluetoothController(
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 // Client registered notifications. Send Client's profile sync payload immediately.
                 val prefs = context.getSharedPreferences("bchat_prefs", Context.MODE_PRIVATE)
-                val localName = _localDeviceName.value
+                val displayName = prefs.getString("settings_display_name", "") ?: ""
+                val localName = if (displayName.isBlank()) _localDeviceName.value else displayName
                 val localAvatarId = prefs.getInt("profile_avatar_id", 1)
-                val profilePacket = "__PROFILE_SYNC__|$localName|$localAvatarId"
+                val profilePacket = "__PROFILE_SYNC__|$localName|$localAvatarId|${getMyFingerprintHex()}"
                 scope.launch {
                     delay(500)
                     sendMessage(profilePacket)
@@ -452,32 +508,56 @@ class AndroidBluetoothController(
                 addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             }
         )
-        // Automatically start GATT Server if Bluetooth is already enabled
+        // Automatically start GATT Server and begin Advertising if Bluetooth is already enabled
         startServer()
+        startAdvertising()
     }
 
     override fun startDiscovery() {
-        if (bluetoothAdapter == null || !bluetoothAdapter.isEnabled) return
-        _scannedDevices.value = emptyList()
-        lastSeenTimestamps.clear()
-        
-        // Ensure server is active before advertising/scanning
-        startServer() 
+        scope.launch(Dispatchers.IO) {
+            if (bluetoothAdapter == null || !bluetoothAdapter.isAdapterEnabledSafe) return@launch
+            _scannedDevices.value = emptyList()
+            lastSeenTimestamps.clear()
+            
+            // Ensure server is active before advertising/scanning
+            startServer() 
 
-        startAdvertising()
-        startScanning()
+            startAdvertising()
+            startScanning()
+        }
     }
 
     override fun stopDiscovery() {
         stopScanning()
-        stopAdvertising()
+        // DO NOT stopAdvertising() here! A mesh node must remain discoverable so peers can auto-reconnect
+        // even when the user is not actively scanning on the Nearby screen.
     }
 
     override fun connect(device: BluetoothDeviceDomain) {
-        if (bluetoothAdapter == null || !bluetoothAdapter.isEnabled) return
+        if (bluetoothAdapter == null || !bluetoothAdapter.isAdapterEnabledSafe) return
         
         try {
             val upperAddress = device.address.uppercase()
+            val currentDevice = _connectedDevice.value
+            
+            if (currentDevice?.address == upperAddress && 
+                (currentDevice.connectionState == ConnectionState.CONNECTED || 
+                 currentDevice.connectionState == ConnectionState.CONNECTING)) {
+                Log.d("BluetoothController", "Already connected or connecting to $upperAddress, ignoring redundant connect request")
+                return
+            }
+            
+            // If we are already connected at the GATT Server level (but PROFILE_SYNC hasn't arrived yet), don't connect back as Client!
+            if (activeGattDevice?.address?.uppercase() == upperAddress) {
+                Log.d("BluetoothController", "Already connected as GATT Server to $upperAddress, ignoring redundant Client connect request")
+                return
+            }
+            
+            // If connecting to a different device, ensure we close the existing one first
+            if (currentDevice != null && currentDevice.address != upperAddress) {
+                closeConnection()
+            }
+            
             val remoteDevice = bluetoothAdapter.getRemoteDevice(upperAddress)
             
             // Set connecting state in domain model
@@ -595,16 +675,43 @@ class AndroidBluetoothController(
         }
 
         // Broadcast the profile update to the currently connected device in real-time
-        val profilePacket = "__PROFILE_SYNC__|$cleanName|$avatarId"
+        val profilePacket = "__PROFILE_SYNC__|$cleanName|$avatarId|${getMyFingerprintHex()}"
         scope.launch {
             sendMessage(profilePacket)
         }
 
-        if (bluetoothAdapter != null && bluetoothAdapter.isEnabled) {
+        if (bluetoothAdapter != null && bluetoothAdapter.isAdapterEnabledSafe) {
             stopAdvertising()
             startAdvertising()
         }
         return true
+    }
+
+    override fun changeLocalAvatarId(avatarId: Int) {
+        val prefs = context.getSharedPreferences("bchat_prefs", Context.MODE_PRIVATE)
+        prefs.edit().putInt("profile_avatar_id", avatarId).apply()
+
+        val cleanName = _localDeviceName.value
+        val rawName = "$cleanName|$avatarId"
+
+        if (bluetoothAdapter != null) {
+            try {
+                bluetoothAdapter.name = rawName
+            } catch (e: SecurityException) {
+                Log.e("BluetoothController", "SecurityException changing adapter name", e)
+            }
+        }
+
+        // Broadcast the profile update to the currently connected device in real-time
+        val profilePacket = "__PROFILE_SYNC__|$cleanName|$avatarId|${getMyFingerprintHex()}"
+        scope.launch {
+            sendMessage(profilePacket)
+        }
+
+        if (bluetoothAdapter != null && bluetoothAdapter.isAdapterEnabledSafe) {
+            stopAdvertising()
+            startAdvertising()
+        }
     }
 
     override fun updateConnectedDeviceProfile(address: String, name: String, avatarId: Int) {
@@ -620,6 +727,15 @@ class AndroidBluetoothController(
                 )
             }
         }
+        _scannedDevices.update { list ->
+            list.map { dev ->
+                if (dev.address == address || (dev.name == name && dev.avatarId == avatarId)) {
+                    dev.copy(name = name, avatarId = avatarId, connectionState = ConnectionState.CONNECTED)
+                } else {
+                    dev
+                }
+            }
+        }
     }
 
     override fun release() {
@@ -633,7 +749,7 @@ class AndroidBluetoothController(
 
     // BLE GATT Server peripheral setups
     fun startServer() {
-        if (bluetoothAdapter == null || !bluetoothAdapter.isEnabled) return
+        if (bluetoothAdapter == null || !bluetoothAdapter.isAdapterEnabledSafe) return
         if (gattServer == null) {
             try {
                 gattServer = bluetoothManager.openGattServer(context, gattServerCallback)
@@ -662,8 +778,8 @@ class AndroidBluetoothController(
 
                 gattServer?.addService(service)
                 Log.d("BleController", "GATT Server started and primary services added.")
-            } catch (e: SecurityException) {
-                Log.e("BleController", "Security exception starting GATT server", e)
+            } catch (e: Exception) {
+                Log.e("BleController", "Exception starting GATT server", e)
             }
         }
     }
@@ -676,6 +792,8 @@ class AndroidBluetoothController(
         gattServer?.close()
         gattServer = null
         
+        incomingTransfers.clear()
+        
         activeGattDevice = null
         _connectedDevice.value = null
     }
@@ -685,19 +803,21 @@ class AndroidBluetoothController(
             val parts = rawText.split("|")
             val name = parts.getOrNull(1) ?: "B-Chat Node"
             val avatarId = parts.getOrNull(2)?.toIntOrNull() ?: 1
+            val fingerprintHex = parts.getOrNull(3)
             
-            Log.d("BleController", "Received Profile Sync Packet from $deviceAddress: Name=$name, Avatar=$avatarId")
+            Log.d("BleController", "Received Profile Sync Packet from $deviceAddress: Name=$name, Avatar=$avatarId, Fingerprint=$fingerprintHex")
             
             // 1. Update _connectedDevice if it matches
             _connectedDevice.update { current ->
                 if (current != null && current.address.equals(deviceAddress, ignoreCase = true)) {
-                    current.copy(name = name, avatarId = avatarId)
+                    current.copy(name = name, avatarId = avatarId, connectionState = ConnectionState.CONNECTED, identityFingerprint = fingerprintHex ?: current.identityFingerprint)
                 } else {
                     BluetoothDeviceDomain(
                         name = name,
                         address = deviceAddress,
                         connectionState = ConnectionState.CONNECTED,
-                        avatarId = avatarId
+                        avatarId = avatarId,
+                        identityFingerprint = fingerprintHex
                     )
                 }
             }
@@ -705,8 +825,14 @@ class AndroidBluetoothController(
             // 2. Update _scannedDevices
             _scannedDevices.update { list ->
                 list.map { dev ->
-                    if (dev.address == deviceAddress) {
-                        dev.copy(name = name, avatarId = avatarId)
+                    if (dev.address.equals(deviceAddress, ignoreCase = true) || (dev.name != null && name.startsWith(dev.name) && dev.avatarId == avatarId)) {
+                        dev.copy(
+                            name = name, 
+                            avatarId = avatarId, 
+                            connectionState = ConnectionState.CONNECTED,
+                            address = deviceAddress,
+                            identityFingerprint = fingerprintHex ?: dev.identityFingerprint
+                        )
                     } else {
                         dev
                     }
@@ -717,8 +843,15 @@ class AndroidBluetoothController(
         return false
     }
 
-    // BLE Advertiser logic
+    private fun getMyFingerprintHex(): String {
+        val pubKey = encryptionService.getPublicIdentityKey().encoded
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        val fingerprint = md.digest(pubKey).copyOf(8)
+        return fingerprint.joinToString("") { "%02x".format(it) }
+    }
+
     private fun startAdvertising() {
+        if (isAdvertising) return
         val advertiser = bluetoothAdapter?.bluetoothLeAdvertiser ?: return
         
         val settings = AdvertiseSettings.Builder()
@@ -727,39 +860,54 @@ class AndroidBluetoothController(
             .setConnectable(true)
             .build()
 
-        // Generate Signed Presence Payload (Whitepaper Phase 1)
-        // We use a truncated fingerprint and signature to fit within the 31-byte BLE legacy advertising limit.
         val pubKey = encryptionService.getPublicIdentityKey().encoded
         val md = java.security.MessageDigest.getInstance("SHA-256")
         val fingerprint = md.digest(pubKey).copyOf(8)
-        val fullSignature = encryptionService.signData(fingerprint)
-        val truncatedSignature = fullSignature.copyOf(12) // Truncated to 12 bytes to exactly fit 31-byte limit (3 Flags + 4 UUID + 24 Manuf)
-        val signedPresencePayload = fingerprint + truncatedSignature
 
+        // Bitchat Approach: Use a full 128-bit UUID and split across primary and scan response
         val data = AdvertiseData.Builder()
-            .setIncludeDeviceName(false) // Save space inside the primary packet
             .addServiceUuid(ParcelUuid(serviceUuid))
-            .addManufacturerData(0xFFFF, signedPresencePayload)
+            .setIncludeTxPowerLevel(false)
+            .setIncludeDeviceName(false)
             .build()
             
+        // We must pack BOTH the fingerprint and the Profile Name into the 31-byte Scan Response.
+        // A 128-bit UUID is too large (18 bytes). So we use two 16-bit ServiceData chunks (4 bytes overhead each).
+        val fingerprintUuid = ParcelUuid(UUID.fromString("0000FECA-0000-1000-8000-00805F9B34FB"))
+        val nameUuid = ParcelUuid(UUID.fromString("0000BEEF-0000-1000-8000-00805F9B34FB"))
+        
+        // 12 bytes for fingerprint chunk + 4 bytes for name chunk header = 16 bytes.
+        // We have 15 bytes left for the actual name string.
+        val prefs = context.getSharedPreferences("bchat_prefs", Context.MODE_PRIVATE)
+        val displayName = prefs.getString("settings_display_name", "") ?: ""
+        val advertisingName = if (displayName.isBlank()) _localDeviceName.value else displayName
+        val localAvatarId = prefs.getInt("profile_avatar_id", 1)
+        val nameWithAvatar = "$advertisingName|$localAvatarId"
+        val nameBytes = nameWithAvatar.toByteArray(Charsets.UTF_8).take(15).toByteArray()
+
         val scanResponse = AdvertiseData.Builder()
-            .setIncludeDeviceName(true) // Include the name inside scan response data
+            .addServiceData(fingerprintUuid, fingerprint)
+            .addServiceData(nameUuid, nameBytes)
+            .setIncludeTxPowerLevel(false)
+            .setIncludeDeviceName(false)
             .build()
 
         try {
             advertiser.startAdvertising(settings, data, scanResponse, advertiseCallback)
-        } catch (e: SecurityException) {
-            Log.e("BleController", "SecurityException starting advertising", e)
+            isAdvertising = true
+        } catch (e: Exception) {
+            Log.e("BleController", "Exception starting advertising", e)
         }
     }
 
     private fun stopAdvertising() {
+        isAdvertising = false
         val advertiser = bluetoothAdapter?.bluetoothLeAdvertiser ?: return
         try {
             advertiser.stopAdvertising(advertiseCallback)
             Log.d("BleController", "BLE Advertising stopped.")
-        } catch (e: SecurityException) {
-            Log.e("BleController", "SecurityException stopping advertising", e)
+        } catch (e: Exception) {
+            Log.e("BleController", "Exception stopping advertising", e)
         }
     }
 
@@ -782,8 +930,8 @@ class AndroidBluetoothController(
             isScanning = true
             startDeviceSweeper()
             Log.d("BleController", "BLE Scanning started successfully.")
-        } catch (e: SecurityException) {
-            Log.e("BleController", "SecurityException starting scan", e)
+        } catch (e: Exception) {
+            Log.e("BleController", "Exception starting scan", e)
         }
     }
 

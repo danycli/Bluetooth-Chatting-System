@@ -160,6 +160,8 @@ fun SettingsScreen(
     var notificationsEnabled by remember { mutableStateOf(prefs.getBoolean("settings_push_notifications", true)) }
     var autoScanEnabled by remember { mutableStateOf(prefs.getBoolean("settings_auto_scan", false)) }
     var internetBridgeEnabled by remember { mutableStateOf(prefs.getBoolean("settings_enable_internet_bridge", false)) }
+    var torEnabled by remember { mutableStateOf(prefs.getBoolean("settings_enable_tor", false)) }
+    var updatesEnabled by remember { mutableStateOf(prefs.getBoolean("settings_enable_updates", false)) }
     var showClearConfirmation by remember { mutableStateOf(false) }
 
     // Media transfer quota — persisted to SharedPreferences; default 25 MB
@@ -463,6 +465,80 @@ fun SettingsScreen(
                             onCheckedChange = { 
                                 internetBridgeEnabled = it 
                                 prefs.edit().putBoolean("settings_enable_internet_bridge", it).apply()
+                                bluetoothViewModel.setInternetBridgeEnabled(it)
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = TheMint,
+                                uncheckedThumbColor = LatteDark,
+                                uncheckedTrackColor = IceLatte
+                            )
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(1.dp).fillMaxWidth().background(IceLatte))
+
+                    // Tor Privacy Network Toggle
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(text = "Tor Privacy Network",
+                                color = NearBlack,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp
+                            )
+                            Text(text = "Route internet requests through Tor",
+                                color = NearBlack.copy(alpha = 0.5f),
+                                fontSize = 12.sp
+                            )
+                        }
+                        Switch(
+                            checked = torEnabled,
+                            onCheckedChange = { 
+                                torEnabled = it 
+                                prefs.edit().putBoolean("settings_enable_tor", it).apply()
+                                if (it) {
+                                    com.example.bluetoothchattingsystem.data.bluetooth.ArtiTorManager.getInstance().init(context.applicationContext as android.app.Application)
+                                } else {
+                                    com.example.bluetoothchattingsystem.data.bluetooth.ArtiTorManager.getInstance().stop()
+                                }
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = TheMint,
+                                uncheckedThumbColor = LatteDark,
+                                uncheckedTrackColor = IceLatte
+                            )
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(1.dp).fillMaxWidth().background(IceLatte))
+
+                    // Automatic Updates Toggle
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(text = "Automatic Updates",
+                                color = NearBlack,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp
+                            )
+                            Text(text = "Check GitHub for updates in background",
+                                color = NearBlack.copy(alpha = 0.5f),
+                                fontSize = 12.sp
+                            )
+                        }
+                        Switch(
+                            checked = updatesEnabled,
+                            onCheckedChange = { 
+                                updatesEnabled = it 
+                                prefs.edit().putBoolean("settings_enable_updates", it).apply()
                             },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = Color.White,

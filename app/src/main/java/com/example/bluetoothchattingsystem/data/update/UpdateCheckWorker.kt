@@ -24,6 +24,16 @@ class UpdateCheckWorker(
 
     override suspend fun doWork(): Result {
         Log.d("UpdateCheckWorker", "Background periodic update check running...")
+        
+        val prefs = applicationContext.getSharedPreferences("app_update_prefs", Context.MODE_PRIVATE)
+        val updatesEnabled = applicationContext.getSharedPreferences("com.example.bluetoothchattingsystem_preferences", Context.MODE_PRIVATE)
+            .getBoolean("settings_enable_updates", false)
+            
+        if (!updatesEnabled) {
+            Log.d("UpdateCheckWorker", "Automatic updates are disabled by user. Aborting check.")
+            return Result.success()
+        }
+
         val updateManager = AppUpdateManager(applicationContext)
 
         try {

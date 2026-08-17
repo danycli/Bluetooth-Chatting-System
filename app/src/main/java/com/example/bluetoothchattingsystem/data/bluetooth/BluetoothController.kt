@@ -14,6 +14,7 @@ interface BluetoothController : Transport {
     var onRequestBluetoothEnable: (() -> Unit)?
 
     fun changeLocalDeviceName(name: String): Boolean
+    fun changeLocalAvatarId(avatarId: Int)
 
     fun startDiscovery()
     fun stopDiscovery()

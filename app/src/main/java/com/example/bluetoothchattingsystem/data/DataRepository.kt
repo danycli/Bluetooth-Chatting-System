@@ -47,12 +47,12 @@ class DataRepository(
 
     private val repositoryScope = CoroutineScope(Dispatchers.IO)
 
-    val nostrTransport: com.example.bluetoothchattingsystem.data.bluetooth.NostrTransport by lazy {
-        com.example.bluetoothchattingsystem.data.bluetooth.NostrTransport(
+    val mqttTransport: com.example.bluetoothchattingsystem.data.bluetooth.MqttTransport by lazy {
+        com.example.bluetoothchattingsystem.data.bluetooth.MqttTransport(
             identity = bluetoothController.localDeviceName.value
         )
     }
-    val geoRelayDirectory by lazy { GeoRelayDirectory(bluetoothController, nostrTransport) }
+    val geoRelayDirectory by lazy { com.example.bluetoothchattingsystem.data.bluetooth.GeoRelayDirectory(bluetoothController, mqttTransport) }
     private val audioStreamer by lazy { com.example.bluetoothchattingsystem.data.bluetooth.AudioStreamer(bluetoothController) }
 
     private val channelId = "aether_chat_channel"
@@ -60,31 +60,62 @@ class DataRepository(
     internal val peerService = com.example.bluetoothchattingsystem.data.bluetooth.UnifiedPeerService(context)
     internal val courierStore = com.example.bluetoothchattingsystem.data.bluetooth.CourierStore(context, peerService)
     private val gossipSyncManager = com.example.bluetoothchattingsystem.data.bluetooth.GossipSyncManager(courierStore, bluetoothController, messageDao, sessionManager)
-    private val hotspotManager = com.example.bluetoothchattingsystem.data.wifi.HotspotManager(context)
-    private val wifiAwareManager = com.example.bluetoothchattingsystem.data.wifi.WifiAwareManager(context)
-    private val fileTransferQueue = com.example.bluetoothchattingsystem.data.bluetooth.FileTransferQueue(context, bluetoothController, hotspotManager, wifiAwareManager) { payload ->
-        repositoryScope.launch { handleIncomingMessageText(payload) }
+    private val hotspotManager by lazy { com.example.bluetoothchattingsystem.data.wifi.HotspotManager(context) }
+    private val wifiAwareManager by lazy { com.example.bluetoothchattingsystem.data.wifi.WifiAwareManager(context) }
+    private val fileTransferQueue by lazy {
+        com.example.bluetoothchattingsystem.data.bluetooth.FileTransferQueue(context, bluetoothController, hotspotManager, wifiAwareManager) { payload ->
+            repositoryScope.launch { handleIncomingMessageText(payload) }
+        }
     }
     
-    private val bridgeCourierService = com.example.bluetoothchattingsystem.data.bluetooth.BridgeCourierService(
-        nostrTransport, courierStore,
-        onDropReceived = { envelopeJsonString ->
-            // Parse envelope and save to local store or process if it's for us
-            try {
-                val json = org.json.JSONObject(envelopeJsonString)
-                val id = json.optString("envelope_id")
-                val senderID = json.optString("sender_id")
-                // For simplicity in this demo, just log it. A full implementation would parse and save it.
-                android.util.Log.d("DataRepository", "Received bridged courier drop: $id from $senderID")
-            } catch (e: Exception) {
-                android.util.Log.e("DataRepository", "Failed to parse Nostr drop", e)
+    private val bridgeCourierService by lazy {
+        com.example.bluetoothchattingsystem.data.bluetooth.BridgeCourierService(
+            mqttTransport, courierStore,
+            onDropReceived = { envelopeJsonString ->
+                // Parse envelope and save to local store or process if it's for us
+                try {
+                    val json = org.json.JSONObject(envelopeJsonString)
+                    val id = json.optString("envelope_id")
+                    val senderID = json.optString("sender_id")
+                    // For simplicity in this demo, just log it. A full implementation would parse and save it.
+                    android.util.Log.d("DataRepository", "Received bridged courier drop: $id from $senderID")
+                } catch (e: Exception) {
+                    android.util.Log.e("DataRepository", "Failed to parse Nostr drop", e)
+                }
             }
-        }
-    )
+        )
+    }
 
     private val prefs = context.getSharedPreferences("bchat_prefs", Context.MODE_PRIVATE)
 
+    private val preferenceListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { sharedPreferences, key ->
+        if (key == "settings_auto_scan") {
+            val autoScan = sharedPreferences.getBoolean(key, false)
+            if (autoScan) {
+                Log.d("DataRepository", "Auto Scan enabled: starting BLE scanning.")
+                startDiscovery()
+            } else {
+                Log.d("DataRepository", "Auto Scan disabled: stopping BLE scanning.")
+                stopDiscovery()
+            }
+        } else if (key == "settings_enable_internet_bridge") {
+            val enabled = sharedPreferences.getBoolean(key, false)
+            if (enabled) {
+                Log.d("DataRepository", "Internet Bridge enabled: initializing MQTT and Courier.")
+                val localIdentity = sharedPreferences.getString("local_identity_fingerprint", "") ?: ""
+                bridgeCourierService.startBridgingLoop(repositoryScope, context, localIdentity)
+                mqttTransport.start()
+                mqttTransport.onGeohashMessageReceived = { geohash, pubkey, content, timestamp ->
+                    geoRelayDirectory.onGeoMessageReceived(geohash, pubkey, content, timestamp)
+                }
+            } else {
+                Log.d("DataRepository", "Internet Bridge disabled: shutting down MQTT transport.")
+                mqttTransport.stop()
+            }
+        }
+    }
     init {
+        createNotificationChannel()
         startOutboxSenderLoop()
         startConnectionStateListener()
         
@@ -94,22 +125,58 @@ class DataRepository(
             }
         }
         
+        repositoryScope.launch {
+            bluetoothController.scannedDevices.collect { devices ->
+                for (device in devices) {
+                    if (device.identityFingerprint != null) {
+                        resolvePeerIdentity(device)
+                        
+                        if (device.connectionState == com.example.bluetoothchattingsystem.data.bluetooth.ConnectionState.DISCONNECTED) {
+                            val knownPeer = peerDao?.getPeerByFingerprint(device.identityFingerprint)
+                            if (knownPeer != null) {
+                                val currentConn = connectedDevice.value
+                                if (currentConn?.address != device.address && currentConn?.identityFingerprint != device.identityFingerprint) {
+                                    val delayMs = (500..3000).random().toLong()
+                                    android.util.Log.d("DataRepository", "Auto-connecting to known peer ${knownPeer.name} in ${delayMs}ms to avoid collisions...")
+                                    repositoryScope.launch {
+                                        kotlinx.coroutines.delay(delayMs)
+                                        val latestConn = connectedDevice.value
+                                        if (latestConn?.address != device.address && latestConn?.identityFingerprint != device.identityFingerprint) {
+                                            bluetoothController.connect(device)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        
         val localIdentity = prefs.getString("local_identity_fingerprint", java.util.UUID.randomUUID().toString()) ?: ""
         
         // Prevent infinite loop in Robolectric/runBlocking tests
         val isTest = android.os.Build.MODEL.contains("Android SDK built for x86") || android.os.Build.BOARD.contains("emulator") || android.os.Build.FINGERPRINT.contains("robolectric")
         val controllerName = bluetoothController.javaClass.simpleName
         if (!isTest && controllerName != "MockBluetoothController" && controllerName != "SimulatedBluetoothController") {
-            bridgeCourierService.startBridgingLoop(repositoryScope, context, localIdentity)
-            
-            // Start Tor proxy
-            ArtiTorManager.getInstance().init(context.applicationContext as android.app.Application)
-            
-            nostrTransport.start()
-            
-            nostrTransport.onGeohashMessageReceived = { geohash, pubkey, content, timestamp ->
-                geoRelayDirectory.onGeoMessageReceived(geohash, pubkey, content, timestamp)
+            // Respect Offline-First architecture: only start network services if explicitly enabled
+            val torEnabled = prefs.getBoolean("settings_enable_tor", false)
+            val internetBridgeEnabled = prefs.getBoolean("settings_enable_internet_bridge", false)
+
+            if (torEnabled) {
+                // Start Tor proxy
+                ArtiTorManager.getInstance().init(context.applicationContext as android.app.Application)
             }
+            
+            if (internetBridgeEnabled) {
+                bridgeCourierService.startBridgingLoop(repositoryScope, context, localIdentity)
+                mqttTransport.start()
+                mqttTransport.onGeohashMessageReceived = { geohash, pubkey, content, timestamp ->
+                    geoRelayDirectory.onGeoMessageReceived(geohash, pubkey, content, timestamp)
+                }
+            }
+            
+            prefs.registerOnSharedPreferenceChangeListener(preferenceListener)
         }
     }
 
@@ -118,22 +185,31 @@ class DataRepository(
             messageDao.getPendingOutboxMessages().collect { pendingMessages ->
                 for (message in pendingMessages) {
                     val currentDevice = connectedDevice.value
-                    if (currentDevice != null && currentDevice.address == message.senderAddress && currentDevice.connectionState == ConnectionState.CONNECTED) {
+                    if (currentDevice != null && currentDevice.address.equals(message.senderAddress, ignoreCase = true) && currentDevice.connectionState == ConnectionState.CONNECTED) {
                         
                         val localName = prefs.getString("settings_display_name", "") ?: ""
                         val cleanName = if (localName.isBlank()) bluetoothController.localDeviceName.value else localName
+                        val localAvatarId = prefs.getInt("profile_avatar_id", 1)
+                        
+                        // Do not send image/audio attachments via normal text MESSAGE_PAYLOAD
+                        if (message.messageText.startsWith("image:file://") || message.messageText.startsWith("audio:file://")) {
+                            continue
+                        }
                         
                         val encrypted = sessionManager.encryptForPeer(currentDevice.address, message.messageText)
                         val textToSend = if (encrypted != null) "ENC:$encrypted" else message.messageText
                         
-                        val payload = "__MESSAGE_PAYLOAD__|${message.timestamp}|$cleanName|${message.avatarId}|$textToSend"
+                        val payload = org.json.JSONObject().apply { put("t", "MESSAGE_PAYLOAD"); put("id", message.messageId); put("ts", message.timestamp); put("n", cleanName); put("a", localAvatarId); put("msg", textToSend) }.toString()
                         
                         val success = bluetoothController.sendMessage(payload)
                         
                         if (success) {
+                            Log.i("BleMetrics", "Message sent to radio layer, waiting for ACK (id=${message.messageId})")
                             messageDao.markMessageAsSent(message.id)
                         } else {
+                            Log.w("BleMetrics", "Failed to send payload to radio layer (id=${message.messageId}, attempt=${message.sendAttempts + 1})")
                             messageDao.incrementSendAttempts(message.id)
+                            kotlinx.coroutines.delay(1000) // Backoff before retrying
                         }
                     }
                 }
@@ -149,24 +225,16 @@ class DataRepository(
     val errors: kotlinx.coroutines.flow.Flow<String> = bluetoothController.errors
     val isBluetoothEnabled: StateFlow<Boolean> = bluetoothController.isBluetoothEnabled
     val localDeviceName: StateFlow<String> = bluetoothController.localDeviceName
+    
+    val myMacAddress: String
+        get() = prefs.getString("local_mac_address", bluetoothController.myPeerID) ?: bluetoothController.myPeerID
 
     val lastMessages: Flow<List<MessageEntity>> = messageDao.getAllLastMessages()
     val allPeers: Flow<List<com.example.bluetoothchattingsystem.data.local.PeerEntity>> = peerDao?.getAllPeers()
         ?: kotlinx.coroutines.flow.flow { emit(emptyList()) }
 
 
-    private val preferenceListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { sharedPreferences, key ->
-        if (key == "settings_auto_scan") {
-            val autoScan = sharedPreferences.getBoolean(key, false)
-            if (autoScan) {
-                Log.d("DataRepository", "Auto Scan enabled: starting BLE scanning.")
-                startDiscovery()
-            } else {
-                Log.d("DataRepository", "Auto Scan disabled: stopping BLE scanning.")
-                stopDiscovery()
-            }
-        }
-    }
+    
 
 
     
@@ -178,311 +246,399 @@ class DataRepository(
         val currentDevice = connectedDevice.value
         println("DataRepository: currentDevice=${currentDevice?.address}")
         if (currentDevice != null) {
-                when {
-                messageText.startsWith("__GEO__|") -> {
-                    val parts = messageText.split("|")
-                    if (parts.size >= 5) {
-                        val geohash = parts[1]
-                        val pubkey = parts[2]
-                        val content = parts[3]
-                        val timestamp = parts[4].toLongOrNull() ?: (System.currentTimeMillis() / 1000)
+            try {
+                val json = org.json.JSONObject(messageText)
+                when (json.optString("t")) {
+                    "GEO" -> {
+                        val geohash = json.optString("geo")
+                        val pubkey = json.optString("pub")
+                        val content = json.optString("msg")
+                        val timestamp = json.optLong("ts", System.currentTimeMillis() / 1000)
                         geoRelayDirectory.onGeoMessageReceived(geohash, pubkey, content, timestamp)
                     }
-                }
-                messageText.startsWith("__FRAG__|") -> {
-                    val parts = messageText.split("|")
-                    if (parts.size >= 5) {
-                        val fragmentId = parts[1]
-                        val index = parts[2].toIntOrNull()
-                        val count = parts[3].toIntOrNull()
-                        
-                        // The payload might contain '|', so we take everything after the 4th pipe
-                        val payloadStart = messageText.indexOf("|", messageText.indexOf("|", messageText.indexOf("|", messageText.indexOf("|") + 1) + 1) + 1) + 1
-                        val payload = if (payloadStart > 0 && payloadStart < messageText.length) messageText.substring(payloadStart) else ""
-                        
-                        if (index != null && count != null) {
+                    "FRAG" -> {
+                        val fragmentId = json.optString("id")
+                        val index = json.optInt("i", -1)
+                        val count = json.optInt("c", -1)
+                        val payload = json.optString("p")
+                        if (index != -1 && count != -1) {
                             fragmentAssembler.handleFragment(fragmentId, index, count, payload)
                         }
                     }
-                }
-                messageText.startsWith("__SYNC_MANIFEST__|") -> {
-                    val payload = messageText.substringAfter("__SYNC_MANIFEST__|")
-                    gossipSyncManager.handleSyncManifest(payload)
-                }
-                messageText.startsWith("__FILE_META__|") -> {
-                    val parts = messageText.split("|")
-                    if (parts.size >= 4) {
-                        val transferId = parts[1]
-                        val filename = parts[2]
-                        val size = parts[3].toLongOrNull() ?: 0L
+                    "SYNC_MANIFEST" -> {
+                        val p = json.optInt("p", 0)
+                        val m = json.optLong("m", 0L)
+                        val d = json.optString("d")
+                        if (p > 0 && m > 0 && d.isNotEmpty()) {
+                            gossipSyncManager.handleSyncManifest(p, m, d)
+                        }
+                    }
+                    "FILE_META" -> {
+                        val transferId = json.optString("id")
+                        val filename = json.optString("n")
+                        val size = json.optLong("s", 0L)
+                        val expectedChecksum = json.optLong("csum", 0L)
                         val senderId = currentDevice.address
-                        fileTransferQueue.onReceiveFileMeta(transferId, filename, size, senderId, isFavorite = false)
+                        fileTransferQueue.onReceiveFileMeta(transferId, filename, size, expectedChecksum, senderId, isFavorite = false)
                     }
-                }
-                messageText.startsWith("__FILE_ACCEPT__|") -> {
-                    val parts = messageText.split("|")
-                    val transferId = parts.getOrNull(1)
-                    if (transferId != null) {
-                        fileTransferQueue.onReceiveFileAccept(transferId)
+                    "FILE_ACCEPT" -> {
+                        val transferId = json.optString("id")
+                        if (transferId.isNotEmpty()) {
+                            fileTransferQueue.onReceiveFileAccept(transferId)
+                        }
                     }
-                }
-                messageText.startsWith("__WIFI_HANDOFF__|") -> {
-                    val parts = messageText.split("|")
-                    if (parts.size >= 6) {
+                    "WIFI_HANDOFF" -> {
                         fileTransferQueue.handleWifiHandoff(
-                            transferId = parts[1],
-                            ssid = parts[2],
-                            password = parts[3],
-                            ipAddress = parts[4],
-                            port = parts[5].toIntOrNull() ?: 9999,
-                            timestamp = parts.getOrNull(6)?.toLongOrNull() ?: System.currentTimeMillis()
+                            transferId = json.optString("id"),
+                            ssid = json.optString("ssid"),
+                            password = json.optString("pass"),
+                            ipAddress = json.optString("ip"),
+                            port = json.optInt("port", 9999),
+                            timestamp = json.optLong("ts", System.currentTimeMillis())
                         )
                     }
-                }
-                messageText.startsWith("__FILE_COMPLETE__|") -> {
-                    val parts = messageText.split("|")
-                    val transferId = parts.getOrNull(1)
-                    if (transferId != null) {
-                        fileTransferQueue.handleFileComplete(transferId)
-                    }
-                }
-                messageText.startsWith("__NOISE_") -> {
-                    val msgBytes = android.util.Base64.decode(messageText.substringAfter("|"), android.util.Base64.NO_WRAP)
-                    val responseBytes = sessionManager.processHandshakeMessage(currentDevice.address, msgBytes)
-                    if (responseBytes != null) {
-                        val prefix = when(messageText.substringBefore("|")) {
-                            "__NOISE_MSG1__" -> "__NOISE_MSG2__|"
-                            "__NOISE_MSG2__" -> "__NOISE_MSG3__|"
-                            else -> return
+                    "FILE_COMPLETE" -> {
+                        val transferId = json.optString("id")
+                        if (transferId.isNotEmpty()) {
+                            fileTransferQueue.handleFileComplete(transferId)
                         }
-                        val payload = prefix + android.util.Base64.encodeToString(responseBytes, android.util.Base64.NO_WRAP)
+                    }
+                    "NOISE_MSG1", "NOISE_MSG2" -> {
+                        val msgBytes = android.util.Base64.decode(json.optString("p"), android.util.Base64.NO_WRAP)
+                        val responseBytes = sessionManager.processHandshakeMessage(currentDevice.address, msgBytes)
+                        if (responseBytes != null) {
+                            val prefix = if (json.optString("t") == "NOISE_MSG1") "NOISE_MSG2" else "NOISE_MSG3"
+                            val payload = org.json.JSONObject().apply {
+                                put("t", prefix)
+                                put("p", android.util.Base64.encodeToString(responseBytes, android.util.Base64.NO_WRAP))
+                            }.toString()
+                            repositoryScope.launch {
+                                bluetoothController.sendMessage(payload)
+                            }
+                        }
+                        if (sessionManager.isSessionEstablished(currentDevice.address)) {
+                            android.util.Log.d("Noise", "Session established with ${currentDevice.address}")
+                        }
+                    }
+                    "PTT" -> {
+                        val burstId = json.optString("id")
+                        val seq = json.optInt("seq", 0)
+                        val flags = json.optString("f")
+                        val base64Payload = json.optString("p")
+                        audioStreamer.playFrame(burstId, seq, flags, base64Payload)
+                    }
+                    "PROFILE_SYNC" -> {
+                        val peerName = json.optString("n", "Unknown")
+                        val peerAvatarId = json.optInt("a", 1)
+                        bluetoothController.updateConnectedDeviceProfile(currentDevice.address, peerName, peerAvatarId)
                         repositoryScope.launch {
-                            bluetoothController.sendMessage(payload)
+                            syncPeerProfile(currentDevice.address, peerName, peerAvatarId, currentDevice.identityFingerprint)
                         }
                     }
-                    if (sessionManager.isSessionEstablished(currentDevice.address)) {
-                        android.util.Log.d("Noise", "Session established with ${currentDevice.address}")
+                    "MESSAGE_ACK" -> {
+                        val messageId = json.optString("id", "")
+                        if (messageId.isNotEmpty()) {
+                            val existing = messageDao.getMessageByMessageId(messageId)
+                            if (existing != null && existing.status != com.example.bluetoothchattingsystem.data.local.MessageStatus.DELIVERED.name && existing.status != com.example.bluetoothchattingsystem.data.local.MessageStatus.READ.name) {
+                                Log.i("BleMetrics", "ACK received and processed for message $messageId")
+                                messageDao.markMessageAsDelivered(messageId)
+                            } else {
+                                Log.d("BleMetrics", "Ignored duplicate/idempotent ACK for message $messageId")
+                            }
+                        }
                     }
-                }
-
-                        messageText.startsWith("__PTT__|") -> {
-                            val parts = messageText.split("|")
-                            if (parts.size >= 5) {
-                                val burstId = parts[1]
-                                val seq = parts[2].toIntOrNull() ?: 0
-                                val flags = parts[3]
-                                val base64Payload = parts[4]
-                                audioStreamer.playFrame(burstId, seq, flags, base64Payload)
+                    "MESSAGE_READ" -> {
+                        val messageId = json.optString("id", "")
+                        if (messageId.isNotEmpty()) {
+                            val existing = messageDao.getMessageByMessageId(messageId)
+                            if (existing != null && existing.status != com.example.bluetoothchattingsystem.data.local.MessageStatus.READ.name) {
+                                messageDao.markMessageAsRemoteRead(messageId)
                             }
                         }
-                        messageText.startsWith("__PROFILE_SYNC__|") -> {
-                            val parts = messageText.split("|", limit = 3)
-                            val peerName = parts.getOrNull(1) ?: "Unknown"
-                            val peerAvatarId = parts.getOrNull(2)?.toIntOrNull() ?: 1
-                            bluetoothController.updateConnectedDeviceProfile(currentDevice.address, peerName, peerAvatarId)
-                        }
-                        messageText.startsWith("__MESSAGE_ACK__|") -> {
-                            val parts = messageText.split("|")
-                            val timestamp = parts.getOrNull(1)?.toLongOrNull()
-                            if (timestamp != null) {
-                                messageDao.markMessageAsDelivered(timestamp)
-                            }
-                        }
-                        messageText.startsWith("__MESSAGE_READ__|") -> {
-                            val parts = messageText.split("|")
-                            val timestamp = parts.getOrNull(1)?.toLongOrNull()
-                            if (timestamp != null) {
-                                messageDao.markMessageAsRemoteRead(timestamp)
-                            }
-                        }
-                        messageText.startsWith("__COURIER__|") -> {
-                            val parts = messageText.split("|")
-                            if (parts.size >= 7) {
-                                val messageId = parts[1]
-                                val recipientAddress = parts[2]
-                                val originalSenderMac = parts[3]
-                                val senderName = parts[4]
-                                val senderAvatarId = parts[5].toIntOrNull() ?: 1
-                                val text = parts[6]
-                                
-                                val myMac = prefs.getString("local_mac_address", bluetoothController.myPeerID) ?: bluetoothController.myPeerID
-                                if (recipientAddress == myMac) {
-                                    // It's for me! Unbox and deliver
-                                    val message = MessageEntity(
-                                        senderAddress = originalSenderMac,
-                                        senderName = senderName,
-                                        messageText = text,
-                                        timestamp = System.currentTimeMillis(),
-                                        isSent = false,
-                                        isRead = false,
-                                        avatarId = senderAvatarId,
-                                        status = com.example.bluetoothchattingsystem.data.local.MessageStatus.DELIVERED.name
-                                    )
-                                    messageDao.insertMessage(message)
-                                    showNotification(senderName, text)
-                                    android.util.Log.d("DataRepository", "Unboxed courier drop for me from $senderName")
-                                } else {
-                                    courierStore.storeForForwarding(messageId, messageText, recipientAddress)
-                                    android.util.Log.d("DataRepository", "Successfully stored offline courier drop for $recipientAddress")
-                                }
-                            }
-                        }
-                        messageText.startsWith("__IMAGE_TRANSFER__|") -> {
-                            val parts = messageText.split("|")
-                            val timestamp = parts.getOrNull(1)?.toLongOrNull() ?: System.currentTimeMillis()
-                            
-                            val isNewFormat = parts.size >= 5
-                            val senderName = if (isNewFormat) parts.getOrNull(2) ?: "Unknown" else currentDevice.name ?: "Unknown"
-                            val senderAvatarId = if (isNewFormat) parts.getOrNull(3)?.toIntOrNull() ?: 1 else currentDevice.avatarId
-                            val base64Data = if (isNewFormat) parts.getOrNull(4) else parts.getOrNull(2)
-                            
-                            if (base64Data != null) {
-                                val filename = "bchat_img_${timestamp}.jpg"
-                                val localFile = java.io.File(context.cacheDir, filename)
-                                try {
-                                    val bytes = android.util.Base64.decode(base64Data, android.util.Base64.NO_WRAP)
-                                    localFile.writeBytes(bytes)
-                                    
-                                    val localImagePath = "image:file://${localFile.absolutePath}"
-                                    
-                                    // 1. Update database profile mapping
-                                    messageDao.updateSenderProfile(currentDevice.address, senderName, senderAvatarId)
-                                    
-                                    // 2. Update active connection profile state
-                                    bluetoothController.updateConnectedDeviceProfile(currentDevice.address, senderName, senderAvatarId)
-                                    
-                                    val isRead = (activeChatAddress == currentDevice.address)
-                                    val message = MessageEntity(
-                                        senderAddress = currentDevice.address,
-                                        senderName = senderName,
-                                        messageText = localImagePath,
-                                        timestamp = timestamp,
-                                        isSent = false,
-                                        isRead = isRead,
-                                        avatarId = senderAvatarId
-                                    )
-                                    messageDao.insertMessage(message)
-
-                                    val ackPacket = "__MESSAGE_ACK__|$timestamp"
-                                    bluetoothController.sendMessage(ackPacket)
-
-                                    if (prefs.getBoolean("settings_sound_alerts", true)) {
-                                        playSoundAlert()
-                                    }
-
-                                    if (prefs.getBoolean("settings_push_notifications", true)) {
-                                        showNotification(message.senderName, "Sent an image attachment.")
-                                    }
-                                } catch (e: Exception) {
-                                    Log.e("DataRepository", "Failed to save received image", e)
-                                }
-                            }
-                        }
-                        messageText.startsWith("__MESSAGE_DELETE__|") -> {
-                            val parts = messageText.split("|")
-                            val timestamp = parts.getOrNull(1)?.toLongOrNull()
-                            if (timestamp != null) {
-                                messageDao.deleteMessageByTimestamp(timestamp)
-                            }
-                        }
-                        messageText.startsWith("__MESSAGE_EDIT__|") -> {
-                            val parts = messageText.split("|", limit = 3)
-                            val timestamp = parts.getOrNull(1)?.toLongOrNull()
-                            val newText = parts.getOrNull(2)
-                            if (timestamp != null && newText != null) {
-                                messageDao.updateMessageByTimestamp(timestamp, newText)
-                            }
-                        }
-                        messageText.startsWith("__MESSAGE_PAYLOAD__|") -> {
-                            val parts = messageText.split("|", limit = 5)
-                            val timestamp = parts.getOrNull(1)?.toLongOrNull() ?: System.currentTimeMillis()
-                            
-                            val isNewFormat = parts.size >= 5
-                            val senderName = if (isNewFormat) parts.getOrNull(2) ?: "Unknown" else currentDevice.name ?: "Unknown"
-                            val senderAvatarId = if (isNewFormat) parts.getOrNull(3)?.toIntOrNull() ?: 1 else currentDevice.avatarId
-                            val parsedText = if (isNewFormat) parts.getOrNull(4) ?: "" else parts.getOrNull(2) ?: ""
-                            var textContent = if (parsedText.isBlank()) messageText else parsedText
-                            
-                            var isEncrypted = false
-                            if (textContent.startsWith("ENC:")) {
-                                val encryptedContent = textContent.removePrefix("ENC:")
-                                val decryptedText = sessionManager.decryptFromPeer(currentDevice.address, encryptedContent)
-                                if (decryptedText != null) {
-                                    textContent = decryptedText
-                                    isEncrypted = true
-                                } else {
-                                    textContent = "⚠️ [Decryption Failed]"
-                                }
-                            }
-                            
-                            // 1. Update database profile mapping
-                            messageDao.updateSenderProfile(currentDevice.address, senderName, senderAvatarId)
-                            
-                            // 2. Update active connection profile state
-                            bluetoothController.updateConnectedDeviceProfile(currentDevice.address, senderName, senderAvatarId)
-                            
-                            val isRead = (activeChatAddress == currentDevice.address)
+                    }
+                    "COURIER" -> {
+                        val messageId = json.optString("id")
+                        val recipientAddress = json.optString("to")
+                        val originalSenderMac = json.optString("from")
+                        val senderName = json.optString("n")
+                        val senderAvatarId = json.optInt("a", 1)
+                        val text = json.optString("msg")
+                        
+                        val myMac = prefs.getString("local_mac_address", bluetoothController.myPeerID) ?: bluetoothController.myPeerID
+                        if (recipientAddress == myMac) {
+                            val isRead = (activeChatAddress?.equals(originalSenderMac, ignoreCase = true) == true)
                             val message = MessageEntity(
-                                senderAddress = currentDevice.address,
+                                senderAddress = originalSenderMac,
+                                peerId = originalSenderMac,
+                                messageId = messageId,
                                 senderName = senderName,
-                                messageText = textContent,
-                                timestamp = timestamp,
-                                isSent = false,
-                                isRead = isRead,
-                                avatarId = senderAvatarId,
-                                isEncrypted = isEncrypted
-                            )
-                            messageDao.insertMessage(message)
-
-                            // Send delivery acknowledgment back to peer
-                            val ackPacket = "__MESSAGE_ACK__|$timestamp"
-                            bluetoothController.sendMessage(ackPacket)
-
-                            // 1. Play sound alert if enabled
-                            if (prefs.getBoolean("settings_sound_alerts", true)) {
-                                playSoundAlert()
-                            }
-
-                            // 2. Show notification popup if enabled
-                            if (prefs.getBoolean("settings_push_notifications", true)) {
-                                showNotification(message.senderName, textContent)
-                            }
-                        }
-                        else -> {
-                            // Fallback for legacy messages
-                            val isRead = (activeChatAddress == currentDevice.address)
-                            val message = MessageEntity(
-                                senderAddress = currentDevice.address,
-                                senderName = currentDevice.name ?: "Unknown",
-                                messageText = messageText,
+                                messageText = text,
                                 timestamp = System.currentTimeMillis(),
                                 isSent = false,
                                 isRead = isRead,
-                                avatarId = currentDevice.avatarId
+                                avatarId = senderAvatarId,
+                                status = com.example.bluetoothchattingsystem.data.local.MessageStatus.DELIVERED.name
                             )
-                            messageDao.insertMessage(message)
-
-                            if (prefs.getBoolean("settings_sound_alerts", true)) {
-                                playSoundAlert()
+                            if (messageDao.messageExists(messageId)) {
+                                android.util.Log.d("DataRepository", "Ignored duplicate courier message: $messageId")
+                            } else {
+                                messageDao.insertMessage(message)
+                                
+                                if (isRead) {
+                                    kotlinx.coroutines.delay(150)
+                                    sendReadReceipt(messageId)
+                                    if (prefs.getBoolean("settings_sound_alerts", true)) {
+                                        playInChatSoundAlert()
+                                    }
+                                } else {
+                                    val pushEnabled = prefs.getBoolean("settings_push_notifications", true)
+                                    val soundEnabled = prefs.getBoolean("settings_sound_alerts", true)
+                                    if (pushEnabled) {
+                                        showNotification(originalSenderMac, senderName, text, !soundEnabled)
+                                    } else if (soundEnabled) {
+                                        playSoundAlert()
+                                    }
+                                }
+                                android.util.Log.d("DataRepository", "Unboxed courier drop for me from $senderName")
                             }
+                        } else {
+                            courierStore.storeForForwarding(messageId, messageText, recipientAddress)
+                            android.util.Log.d("DataRepository", "Successfully stored offline courier drop for $recipientAddress")
+                        }
+                    }
+                    "IMAGE_TRANSFER" -> {
+                        val timestamp = json.optLong("ts", System.currentTimeMillis())
+                        val senderName = json.optString("n", currentDevice.name ?: "Unknown")
+                        val senderAvatarId = json.optInt("a", currentDevice.avatarId)
+                        val base64Data = json.optString("p")
+                        
+                        if (base64Data.isNotEmpty()) {
+                            val filename = "bchat_img_${timestamp}.jpg"
+                            val localFile = java.io.File(context.cacheDir, filename)
+                            try {
+                                val bytes = android.util.Base64.decode(base64Data, android.util.Base64.NO_WRAP)
+                                localFile.writeBytes(bytes)
+                                
+                                val localImagePath = "image:file://${localFile.absolutePath}"
+                                
+                                syncPeerProfile(currentDevice.address, senderName, senderAvatarId, currentDevice.identityFingerprint)
+                                bluetoothController.updateConnectedDeviceProfile(currentDevice.address, senderName, senderAvatarId)
+                                
+                                val isRead = (activeChatAddress?.equals(currentDevice.address, ignoreCase = true) == true)
+                                val messageId = json.optString("id", java.util.UUID.randomUUID().toString())
+                                if (messageDao.messageExists(messageId)) {
+                                    android.util.Log.d("DataRepository", "Ignored duplicate image message: $messageId")
+                                    return
+                                }
+                                val message = MessageEntity(
+                                    senderAddress = currentDevice.address,
+                                    peerId = currentDevice.address,
+                                    messageId = messageId,
+                                    senderName = senderName,
+                                    messageText = localImagePath,
+                                    timestamp = System.currentTimeMillis(), // Keep at bottom when received
+                                    isSent = false,
+                                    isRead = isRead,
+                                    avatarId = senderAvatarId
+                                )
+                                messageDao.insertMessage(message)
 
-                            if (prefs.getBoolean("settings_push_notifications", true)) {
-                                showNotification(message.senderName, messageText)
+                                val ackPacket = org.json.JSONObject().apply {
+                                    put("t", "MESSAGE_ACK")
+                                    put("id", messageId)
+                                }.toString()
+                                bluetoothController.sendMessage(ackPacket)
+
+                                if (isRead) {
+                                    kotlinx.coroutines.delay(150)
+                                    sendReadReceipt(messageId)
+                                    if (prefs.getBoolean("settings_sound_alerts", true)) {
+                                        playInChatSoundAlert()
+                                    }
+                                } else {
+                                    val pushEnabled = prefs.getBoolean("settings_push_notifications", true)
+                                    val soundEnabled = prefs.getBoolean("settings_sound_alerts", true)
+                                    if (pushEnabled) {
+                                        showNotification(currentDevice.address, message.senderName, "Sent an image attachment.", !soundEnabled)
+                                    } else if (soundEnabled) {
+                                        playSoundAlert()
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                Log.e("DataRepository", "Failed to save received image", e)
                             }
                         }
                     }
+                    "AUDIO_TRANSFER" -> {
+                        val timestamp = json.optLong("ts", System.currentTimeMillis())
+                        val senderName = json.optString("n", currentDevice.name ?: "Unknown")
+                        val senderAvatarId = json.optInt("a", currentDevice.avatarId)
+                        val base64Data = json.optString("p")
+                        
+                        if (base64Data.isNotEmpty()) {
+                            val filename = "bchat_audio_${timestamp}.m4a"
+                            val localFile = java.io.File(context.cacheDir, filename)
+                            try {
+                                val bytes = android.util.Base64.decode(base64Data, android.util.Base64.NO_WRAP)
+                                localFile.writeBytes(bytes)
+                                
+                                val localAudioPath = "audio:file://${localFile.absolutePath}"
+                                
+                                syncPeerProfile(currentDevice.address, senderName, senderAvatarId, currentDevice.identityFingerprint)
+                                bluetoothController.updateConnectedDeviceProfile(currentDevice.address, senderName, senderAvatarId)
+                                
+                                val isRead = (activeChatAddress?.equals(currentDevice.address, ignoreCase = true) == true)
+                                val messageId = json.optString("id", java.util.UUID.randomUUID().toString())
+                                if (messageDao.messageExists(messageId)) {
+                                    android.util.Log.d("DataRepository", "Ignored duplicate audio message: $messageId")
+                                    return
+                                }
+                                val message = MessageEntity(
+                                    senderAddress = currentDevice.address,
+                                    peerId = currentDevice.address,
+                                    messageId = messageId,
+                                    senderName = senderName,
+                                    messageText = localAudioPath,
+                                    timestamp = System.currentTimeMillis(), // Keep at bottom when received
+                                    isSent = false,
+                                    isRead = isRead,
+                                    avatarId = senderAvatarId
+                                )
+                                messageDao.insertMessage(message)
+
+                                val ackPacket = org.json.JSONObject().apply {
+                                    put("t", "MESSAGE_ACK")
+                                    put("id", messageId)
+                                }.toString()
+                                bluetoothController.sendMessage(ackPacket)
+
+                                if (isRead) {
+                                    kotlinx.coroutines.delay(150)
+                                    sendReadReceipt(messageId)
+                                    if (prefs.getBoolean("settings_sound_alerts", true)) {
+                                        playInChatSoundAlert()
+                                    }
+                                } else {
+                                    val pushEnabled = prefs.getBoolean("settings_push_notifications", true)
+                                    val soundEnabled = prefs.getBoolean("settings_sound_alerts", true)
+                                    if (pushEnabled) {
+                                        showNotification(currentDevice.address, message.senderName, "Sent a voice note.", !soundEnabled)
+                                    } else if (soundEnabled) {
+                                        playSoundAlert()
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                Log.e("DataRepository", "Failed to save received audio", e)
+                            }
+                        }
+                    }
+                    "MESSAGE_DELETE" -> {
+                        val messageId = json.optString("id", "")
+                        if (messageId.isNotEmpty()) {
+                            messageDao.deleteMessageByMessageId(messageId)
+                        }
+                    }
+                    "MESSAGE_EDIT" -> {
+                        val messageId = json.optString("id", "")
+                        val newText = json.optString("msg")
+                        if (messageId.isNotEmpty() && newText.isNotEmpty()) {
+                            messageDao.updateMessageByMessageId(messageId, newText)
+                        }
+                    }
+                    "MESSAGE_PAYLOAD" -> {
+                        val timestamp = json.optLong("ts", System.currentTimeMillis())
+                        val senderName = json.optString("n", currentDevice.name ?: "Unknown")
+                        val senderAvatarId = json.optInt("a", currentDevice.avatarId)
+                        val parsedText = json.optString("msg")
+                        
+                        // Enforce maximum size to prevent memory exhaustion
+                        if (parsedText.length > 50_000) {
+                            Log.w("DataRepository", "Rejected oversized payload")
+                            return
+                        }
+                        
+                        var textContent = parsedText
+                        var isEncrypted = false
+                        if (textContent.startsWith("ENC:")) {
+                            val encryptedContent = textContent.removePrefix("ENC:")
+                            val decryptedText = sessionManager.decryptFromPeer(currentDevice.address, encryptedContent)
+                            if (decryptedText != null) {
+                                textContent = decryptedText
+                                isEncrypted = true
+                            } else {
+                                textContent = "⚠️ [Decryption Failed]"
+                            }
+                        }
+                        
+                        syncPeerProfile(currentDevice.address, senderName, senderAvatarId, currentDevice.identityFingerprint)
+                        bluetoothController.updateConnectedDeviceProfile(currentDevice.address, senderName, senderAvatarId)
+                        
+                        val isRead = (activeChatAddress?.equals(currentDevice.address, ignoreCase = true) == true)
+                        val messageId = json.optString("id", java.util.UUID.randomUUID().toString())
+                        if (messageDao.messageExists(messageId)) {
+                            android.util.Log.d("DataRepository", "Ignored duplicate text message: $messageId")
+                            
+                            // Acknowledge anyway so the sender stops retransmitting
+                            val ackPacket = org.json.JSONObject().apply {
+                                put("t", "MESSAGE_ACK")
+                                put("id", messageId)
+                            }.toString()
+                            bluetoothController.sendMessage(ackPacket)
+                            return
+                        }
+                        val message = MessageEntity(
+                            senderAddress = currentDevice.address,
+                            peerId = currentDevice.address,
+                            messageId = messageId,
+                            senderName = senderName,
+                            messageText = textContent,
+                            timestamp = timestamp,
+                            isSent = false,
+                            isRead = isRead,
+                            avatarId = senderAvatarId,
+                            isEncrypted = isEncrypted
+                        )
+                        messageDao.insertMessage(message)
+
+                        val ackPacket = org.json.JSONObject().apply {
+                            put("t", "MESSAGE_ACK")
+                            put("id", messageId)
+                        }.toString()
+                        bluetoothController.sendMessage(ackPacket)
+
+                        if (isRead) {
+                            kotlinx.coroutines.delay(150)
+                            sendReadReceipt(messageId)
+                            if (prefs.getBoolean("settings_sound_alerts", true)) {
+                                playInChatSoundAlert()
+                            }
+                        } else {
+                            val pushEnabled = prefs.getBoolean("settings_push_notifications", true)
+                            val soundEnabled = prefs.getBoolean("settings_sound_alerts", true)
+                            if (pushEnabled) {
+                                showNotification(currentDevice.address, message.senderName, textContent, !soundEnabled)
+                            } else if (soundEnabled) {
+                                playSoundAlert()
+                            }
+                        }
+                    }
+                    else -> {
+                        // Ignore unknown packets
+                    }
                 }
+            } catch (e: Exception) {
+                android.util.Log.e("DataRepository", "JSON Parsing error", e)
+            }
+        }
     }
 
     private fun startConnectionStateListener() {
         repositoryScope.launch {
             var lastConnectedAddress: String? = null
             bluetoothController.connectedDevice.collect { device ->
-                if (device != null && device.connectionState == ConnectionState.CONNECTED) {
+                if (device != null && device.connectionState == com.example.bluetoothchattingsystem.data.bluetooth.ConnectionState.CONNECTED) {
                     // Update database profiles on any connection emission to catch live name/avatar changes
-                    if (!device.name.isNullOrBlank()) {
-                        messageDao.updateSenderProfile(device.address, device.name, device.avatarId)
-                    }
+                    syncPeerProfile(device.address, device.name ?: "Unknown", device.avatarId, device.identityFingerprint)
                     
                     if (lastConnectedAddress != device.address) {
                         lastConnectedAddress = device.address
@@ -494,7 +650,7 @@ class DataRepository(
                         sessionManager.endSession(device.address) // Clear stale sessions on reconnect
                         if (device.isClient) {
                             val msg1 = sessionManager.startHandshakeAsInitiator(device.address)
-                            val payload = "__NOISE_MSG1__|" + android.util.Base64.encodeToString(msg1, android.util.Base64.NO_WRAP)
+                            val payload = org.json.JSONObject().apply { put("t", "NOISE_MSG1"); put("p", android.util.Base64.encodeToString(msg1, android.util.Base64.NO_WRAP)) }.toString()
                             repositoryScope.launch {
                                 delay(1000) // Give connection stability time
                                 bluetoothController.sendMessage(payload)
@@ -507,7 +663,7 @@ class DataRepository(
                         val localName = prefs.getString("settings_display_name", "") ?: ""
                         val cleanName = if (localName.isBlank()) bluetoothController.localDeviceName.value else localName
                         val localAvatarId = prefs.getInt("profile_avatar_id", 1)
-                        val profilePacket = "__PROFILE_SYNC__|$cleanName|$localAvatarId"
+                        val profilePacket = org.json.JSONObject().apply { put("t", "PROFILE_SYNC"); put("n", cleanName); put("a", localAvatarId) }.toString()
                         repositoryScope.launch {
                             delay(1200)
                             bluetoothController.sendMessage(profilePacket)
@@ -534,13 +690,13 @@ class DataRepository(
         }
     }
 
-    private fun showNotification(senderName: String, messageText: String) {
+    private fun showNotification(senderAddress: String, senderName: String, messageText: String, isSilent: Boolean = false) {
         val notificationManager =
             context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-        // Create intent to open MainActivity when clicking notification
         val intent = Intent(context, com.example.bluetoothchattingsystem.MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("deep_link_address", senderAddress)
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
@@ -562,12 +718,16 @@ class DataRepository(
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
 
+        if (isSilent) {
+            builder.setSilent(true)
+        }
+
         if (largeIconBitmap != null) {
             builder.setLargeIcon(largeIconBitmap)
         }
 
-        // Unique ID per timestamp ensures notifications stack in system drawer
-        val notificationId = System.currentTimeMillis().toInt()
+        // Unique ID per sender ensures notifications for the same sender overwrite each other
+        val notificationId = senderAddress.hashCode()
         try {
             notificationManager.notify(notificationId, builder.build())
         } catch (e: Throwable) {
@@ -606,12 +766,16 @@ class DataRepository(
         
         val isEncrypted = sessionManager.getSession(currentDevice.address) != null
         
+        val messageId = java.util.UUID.randomUUID().toString()
         val message = MessageEntity(
             senderAddress = currentDevice.address,
+            peerId = currentDevice.address,
+            messageId = messageId,
             senderName = currentDevice.name ?: "Unknown",
             messageText = text,
             timestamp = timestamp,
-            isSent = false,
+            isSent = true,
+            status = com.example.bluetoothchattingsystem.data.local.MessageStatus.SENDING.name,
             sendAttempts = 0,
             avatarId = currentDevice.avatarId,
             isEncrypted = isEncrypted
@@ -627,7 +791,7 @@ class DataRepository(
         messageDao.deleteMessageById(message.id)
         
         // 2. Broadcast delete packet to peer
-        val deletePacket = "__MESSAGE_DELETE__|${message.timestamp}"
+        val deletePacket = org.json.JSONObject().apply { put("t", "MESSAGE_DELETE"); put("id", message.messageId) }.toString()
         bluetoothController.sendMessage(deletePacket)
     }
 
@@ -636,7 +800,7 @@ class DataRepository(
         messageDao.updateMessageText(message.id, newText)
         
         // 2. Broadcast edit packet to peer
-        val editPacket = "__MESSAGE_EDIT__|${message.timestamp}|$newText"
+        val editPacket = org.json.JSONObject().apply { put("t", "MESSAGE_EDIT"); put("id", message.messageId); put("msg", newText) }.toString()
         bluetoothController.sendMessage(editPacket)
     }
 
@@ -669,55 +833,27 @@ class DataRepository(
     }
 
     suspend fun markConversationAsRead(senderAddress: String) {
+        val unreadMessages = messageDao.getMessagesForDeviceSync(senderAddress).filter { !it.isSent && !it.isRead }
         messageDao.markConversationAsRead(senderAddress)
         
-        // Also broadcast READ receipts for any delivered messages
-        // In a real app we'd track exactly which messages were unread
-        // For now, we'll send a bulk read ping or just rely on individual reads.
-        // As a simplification, we could send the latest message timestamp.
+        // Broadcast READ receipts for the newly read messages
+        for (msg in unreadMessages) {
+            sendReadReceipt(msg.messageId)
+        }
     }
 
-    suspend fun sendReadReceipt(messageTimestamp: Long) {
-        val readPacket = "__MESSAGE_READ__|$messageTimestamp"
+    suspend fun sendReadReceipt(messageId: String) {
+        val readPacket = org.json.JSONObject().apply { put("t", "MESSAGE_READ"); put("id", messageId) }.toString()
         bluetoothController.sendMessage(readPacket)
     }
 
     private fun showConnectionNotification(deviceName: String) {
-        val notificationManager =
-            context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-
-        val intent = Intent(context, com.example.bluetoothchattingsystem.MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            context,
-            0,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val largeIconBitmap = try {
-            android.graphics.BitmapFactory.decodeResource(context.resources, R.drawable.logoo)
-        } catch (e: Exception) {
-            null
-        }
-        val builder = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("B-Chat Node Connected")
-            .setContentText("Successfully connected to peer: $deviceName")
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setContentIntent(pendingIntent)
-            .setAutoCancel(true)
-            
-        if (largeIconBitmap != null) {
-            builder.setLargeIcon(largeIconBitmap)
-        }
-
-        val notificationId = 10002
-        try {
-            notificationManager.notify(notificationId, builder.build())
-        } catch (e: Throwable) {
-            android.util.Log.e("DataRepository", "Missing notification posting permission or test exception", e)
+        repositoryScope.launch(kotlinx.coroutines.Dispatchers.Main) {
+            try {
+                android.widget.Toast.makeText(context, "Connected to $deviceName", android.widget.Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                android.util.Log.e("DataRepository", "Failed to show connection toast", e)
+            }
         }
     }
 
@@ -728,6 +864,25 @@ class DataRepository(
             ringtone?.play()
         } catch (e: Exception) {
             Log.e("DataRepository", "Failed to play notification sound", e)
+        }
+    }
+
+    private fun playInChatSoundAlert() {
+        try {
+            val mediaPlayer = android.media.MediaPlayer.create(context, R.raw.pop)
+            mediaPlayer?.setOnCompletionListener { it.release() }
+            mediaPlayer?.start()
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    fun clearNotificationForAddress(address: String) {
+        try {
+            val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            notificationManager.cancel(address.hashCode())
+        } catch (e: Exception) {
+            Log.e("DataRepository", "Failed to clear notification", e)
         }
     }
 
@@ -747,8 +902,9 @@ class DataRepository(
         
         val localImagePath = "image:file://${localFile.absolutePath}"
         
+        val transferId = java.util.UUID.randomUUID().toString()
         val task = com.example.bluetoothchattingsystem.data.bluetooth.FileTransferTask(
-            transferId = java.util.UUID.randomUUID().toString(),
+            transferId = transferId,
             uri = null,
             base64Data = base64Data,
             filename = filename,
@@ -760,10 +916,59 @@ class DataRepository(
         
         val message = MessageEntity(
             senderAddress = currentDevice.address,
+            peerId = currentDevice.address,
+            messageId = transferId,
             senderName = currentDevice.name ?: "Unknown",
             messageText = localImagePath,
             timestamp = timestamp,
-            isSent = false,
+            isSent = true,
+            status = com.example.bluetoothchattingsystem.data.local.MessageStatus.SENT.name,
+            avatarId = currentDevice.avatarId,
+            isDelivered = false
+        )
+        messageDao.insertMessage(message)
+        
+        return true
+    }
+
+    suspend fun sendAudioChatMessage(base64Data: String): Boolean {
+        val currentDevice = connectedDevice.value ?: return false
+        val timestamp = System.currentTimeMillis()
+        
+        val filename = "bchat_audio_${timestamp}.m4a"
+        val localFile = java.io.File(context.cacheDir, filename)
+        try {
+            val bytes = android.util.Base64.decode(base64Data, android.util.Base64.NO_WRAP)
+            localFile.writeBytes(bytes)
+        } catch (e: Exception) {
+            Log.e("DataRepository", "Failed to save outgoing audio file", e)
+            return false
+        }
+        
+        val localAudioPath = "audio:file://${localFile.absolutePath}"
+        
+        val transferId = java.util.UUID.randomUUID().toString()
+        val task = com.example.bluetoothchattingsystem.data.bluetooth.FileTransferTask(
+            transferId = transferId,
+            uri = null,
+            base64Data = base64Data,
+            filename = filename,
+            size = base64Data.length.toLong(),
+            recipientID = currentDevice.address,
+            timestamp = timestamp,
+            type = "AUDIO_TRANSFER"
+        )
+        fileTransferQueue.enqueue(task)
+        
+        val message = MessageEntity(
+            senderAddress = currentDevice.address,
+            peerId = currentDevice.address,
+            messageId = transferId,
+            senderName = currentDevice.name ?: "Unknown",
+            messageText = localAudioPath,
+            timestamp = timestamp,
+            isSent = true,
+            status = com.example.bluetoothchattingsystem.data.local.MessageStatus.SENT.name,
             avatarId = currentDevice.avatarId,
             isDelivered = false
         )
@@ -779,21 +984,28 @@ class DataRepository(
         val localName = prefs.getString("settings_display_name", "") ?: ""
         val cleanName = if (localName.isBlank()) bluetoothController.localDeviceName.value else localName
         val localAvatarId = prefs.getInt("profile_avatar_id", 1)
+        val messageId = java.util.UUID.randomUUID().toString()
         val message = MessageEntity(
             senderAddress = recipientAddress,
+            peerId = recipientAddress,
+            messageId = messageId,
             senderName = cleanName,
             messageText = text,
             timestamp = timestamp,
             isSent = true,
             avatarId = localAvatarId,
-            status = com.example.bluetoothchattingsystem.data.local.MessageStatus.SENDING.name
+            status = com.example.bluetoothchattingsystem.data.local.MessageStatus.COURIER_QUEUED.name
         )
         messageDao.insertMessage(message)
         
         // Actually queue the courier drop
         val myMac = prefs.getString("local_mac_address", bluetoothController.myPeerID) ?: bluetoothController.myPeerID
-        val rawPayload = "__COURIER__|${message.id}|$recipientAddress|$myMac|$cleanName|$localAvatarId|$text"
-        courierStore.storeForForwarding(message.id.toString(), rawPayload, recipientAddress)
+        val rawPayload = org.json.JSONObject().apply { put("t", "COURIER"); put("id", message.id); put("to", recipientAddress); put("from", myMac); put("n", cleanName); put("a", localAvatarId); put("msg", text) }.toString()
+        
+        val peer = peerDao?.getPeerByAddress(recipientAddress)
+        val targetIdentity = peer?.identityFingerprint ?: recipientAddress
+        
+        courierStore.storeForForwarding(message.id.toString(), rawPayload, targetIdentity)
         
         return true
     }
@@ -805,6 +1017,37 @@ class DataRepository(
 
     suspend fun editChatMessage(id: Int, text: String) {
         messageDao.updateMessageText(id, text)
+    }
+
+    suspend fun resolvePeerIdentity(device: BluetoothDeviceDomain) {
+        val fingerprint = device.identityFingerprint ?: return
+        val existingPeer = peerDao?.getPeerByFingerprint(fingerprint)
+        if (existingPeer != null && !existingPeer.address.equals(device.address, ignoreCase = true)) {
+            val oldAddress = existingPeer.address
+            val newAddress = device.address
+            messageDao.updatePeerId(oldAddress, newAddress)
+            peerDao?.deletePeer(existingPeer)
+            peerDao?.insertPeer(existingPeer.copy(address = newAddress))
+            android.util.Log.d("DataRepository", "Migrated peer identity from $oldAddress to $newAddress")
+        }
+    }
+
+    suspend fun syncPeerProfile(address: String, name: String, avatarId: Int, fingerprint: String? = null) {
+        val existing = peerDao?.getPeerByAddress(address)
+        if (existing != null) {
+            val updatedFingerprint = fingerprint ?: existing.identityFingerprint
+            peerDao?.updatePeer(existing.copy(name = name, avatarId = avatarId, identityFingerprint = updatedFingerprint))
+        } else {
+            peerDao?.insertPeer(
+                com.example.bluetoothchattingsystem.data.local.PeerEntity(
+                    address = address,
+                    name = name,
+                    avatarId = avatarId,
+                    identityFingerprint = fingerprint
+                )
+            )
+        }
+        messageDao.updateSenderProfile(address, name, avatarId)
     }
 
     suspend fun markPeerVerified(address: String, isVerified: Boolean) {

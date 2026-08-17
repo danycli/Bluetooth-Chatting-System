@@ -41,9 +41,39 @@ class GitHubReleaseUpdateSource : UpdateSource {
                 val downloadUrl = json.optString("html_url", "https://github.com/danycli/Bluetooth-Chatting-System/releases")
 
                 if (versionName.isNotEmpty()) {
+                    // Fetch versionCode from the raw version.properties file at this specific tag
+                    var versionCode = 0
+                    var propertiesVersionName = versionName
+                    
+                    var propsConnection: HttpURLConnection? = null
+                    try {
+                        val propsUrl = URL("https://raw.githubusercontent.com/danycli/Bluetooth-Chatting-System/$tagName/version.properties")
+                        propsConnection = propsUrl.openConnection() as HttpURLConnection
+                        propsConnection.requestMethod = "GET"
+                        propsConnection.connectTimeout = 5000
+                        propsConnection.readTimeout = 5000
+
+                        if (propsConnection.responseCode == HttpURLConnection.HTTP_OK) {
+                            val propsReader = BufferedReader(InputStreamReader(propsConnection.inputStream))
+                            val properties = java.util.Properties()
+                            properties.load(propsReader)
+                            propsReader.close()
+
+                            versionCode = (properties.getProperty("VERSION_CODE") ?: "0").trim().toIntOrNull() ?: 0
+                            val parsedName = properties.getProperty("VERSION_NAME")?.trim()
+                            if (!parsedName.isNullOrEmpty()) {
+                                propertiesVersionName = parsedName
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.e("GitHubReleaseUpdate", "Failed to fetch version.properties", e)
+                    } finally {
+                        propsConnection?.disconnect()
+                    }
+
                     AppUpdateInfo(
-                        versionName = versionName,
-                        versionCode = 0,
+                        versionName = propertiesVersionName,
+                        versionCode = versionCode,
                         releaseNotes = releaseNotes,
                         releaseDate = releaseDate,
                         downloadUrl = downloadUrl

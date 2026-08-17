@@ -23,23 +23,6 @@ class AppUpdateManager(
         private const val KEY_CACHED_RELEASE_DATE = "cached_update_release_date"
         private const val KEY_CACHED_DOWNLOAD_URL = "cached_update_download_url"
         private const val CACHE_DURATION_MS = 24 * 60 * 60 * 1000L // 24 hours
-        
-        fun isSemanticUpdateAvailable(installed: String, latest: String): Boolean {
-            val instClean = installed.trim().removePrefix("v").split("-").firstOrNull() ?: ""
-            val latClean = latest.trim().removePrefix("v").split("-").firstOrNull() ?: ""
-
-            val instParts = instClean.split(".").mapNotNull { it.toIntOrNull() }
-            val latParts = latClean.split(".").mapNotNull { it.toIntOrNull() }
-
-            val maxLength = maxOf(instParts.size, latParts.size)
-            for (i in 0 until maxLength) {
-                val instVal = instParts.getOrNull(i) ?: 0
-                val latVal = latParts.getOrNull(i) ?: 0
-                if (latVal > instVal) return true
-                if (instVal > latVal) return false
-            }
-            return false
-        }
     }
 
     suspend fun checkForUpdates(force: Boolean = false): AppUpdateInfo? = withContext(Dispatchers.IO) {
@@ -129,17 +112,11 @@ class AppUpdateManager(
     }
 
     private fun isNewerThanInstalled(latestName: String, latestCode: Int): Boolean {
-        val installedName = getInstalledVersionName()
         val installedCode = getInstalledVersionCode()
-
-        val isSemanticNewer = isSemanticUpdateAvailable(installedName, latestName)
-        if (isSemanticNewer) return true
-
-        if (latestName.trim().removePrefix("v") == installedName.trim().removePrefix("v")) {
-            return latestCode > installedCode
-        }
-
-        return false
+        
+        // Use versionCode as the strict single source of truth for update installability.
+        // Ignore semantic version string parsing completely.
+        return latestCode > installedCode
     }
 
 }

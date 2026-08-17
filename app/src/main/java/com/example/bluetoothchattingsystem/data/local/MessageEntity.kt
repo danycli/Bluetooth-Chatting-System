@@ -18,6 +18,10 @@ data class MessageEntity(
     val isDelivered: Boolean = false,
     val sendAttempts: Int = 0,
     val isEncrypted: Boolean = false,
+    @ColumnInfo(defaultValue = "''")
+    val peerId: String = "",
+    @ColumnInfo(defaultValue = "''")
+    val messageId: String = java.util.UUID.randomUUID().toString(),
 
     /**
      * Rich delivery status for outbound messages (isSent == true).

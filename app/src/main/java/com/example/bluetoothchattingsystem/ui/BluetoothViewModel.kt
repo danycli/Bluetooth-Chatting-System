@@ -29,6 +29,14 @@ class BluetoothViewModel(
     val updateCheckError: StateFlow<String?> = _updateCheckError.asStateFlow()
 
     val installedVersionName: String get() = appUpdateManager.getInstalledVersionName()
+    
+    fun setInternetBridgeEnabled(enabled: Boolean) {
+        if (enabled) {
+            repository.mqttTransport.start()
+        } else {
+            repository.mqttTransport.stop()
+        }
+    }
 
     fun checkForUpdates(forceCheck: Boolean) {
         viewModelScope.launch {
@@ -65,6 +73,9 @@ class BluetoothViewModel(
 
     val lastConversations: StateFlow<List<MessageEntity>> = repository.lastMessages
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allPeers: StateFlow<List<com.example.bluetoothchattingsystem.data.local.PeerEntity>> = repository.allPeers
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     private val _pairingDevice = MutableStateFlow<BluetoothDeviceDomain?>(null)
     val pairingDevice: StateFlow<BluetoothDeviceDomain?> = _pairingDevice.asStateFlow()

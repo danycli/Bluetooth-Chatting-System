@@ -51,7 +51,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Info
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -159,16 +163,17 @@ fun ChatDetailScreen(
         }
     )
     val scannedDevices by chatViewModel.scannedDevices.collectAsStateWithLifecycle()
+    val peers by chatViewModel.peers.collectAsStateWithLifecycle()
 
-    val isConnected = connectedDevice != null && connectedDevice!!.address == peerAddress && connectedDevice!!.connectionState == ConnectionState.CONNECTED
-    val isConnecting = connectedDevice != null && connectedDevice!!.address == peerAddress && connectedDevice!!.connectionState == ConnectionState.CONNECTING
+    val isConnected = connectedDevice != null && connectedDevice!!.address.equals(peerAddress, ignoreCase = true) && connectedDevice!!.connectionState == ConnectionState.CONNECTED
+    val isConnecting = connectedDevice != null && connectedDevice!!.address.equals(peerAddress, ignoreCase = true) && connectedDevice!!.connectionState == ConnectionState.CONNECTING
 
-    val peerDisplayName = remember(connectedDevice, messages, peerName) {
+    val peerDisplayName = remember(connectedDevice, peers, peerName) {
         val device = connectedDevice
         if (device != null && device.address.equals(peerAddress, ignoreCase = true) && !device.name.isNullOrBlank()) {
             device.name
         } else {
-            messages.lastOrNull { !it.isSent }?.senderName ?: peerName
+            peers.find { it.address == peerAddress }?.name ?: peerName
         }
     }
     val coroutineScope = rememberCoroutineScope()
@@ -183,6 +188,19 @@ fun ChatDetailScreen(
     var deletingMessage by remember { mutableStateOf<MessageEntity?>(null) }
 
     var activePreviewImagePath by remember { mutableStateOf<String?>(null) }
+    
+    var isVoiceNoteLocked by remember { mutableStateOf(false) }
+    var voiceNoteDurationSeconds by remember { mutableStateOf(0) }
+    
+    LaunchedEffect(isVoiceNoteLocked) {
+        if (isVoiceNoteLocked) {
+            voiceNoteDurationSeconds = 0
+            while (true) {
+                kotlinx.coroutines.delay(1000)
+                voiceNoteDurationSeconds++
+            }
+        }
+    }
 
     // Scroll to last message when new messages arrive
     LaunchedEffect(messages.size) {
@@ -200,7 +218,7 @@ fun ChatDetailScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         // User Avatar with custom profile mockup picture
-                        val peerAvatarId = remember(connectedDevice, scannedDevices, messages) {
+                        val peerAvatarId = remember(connectedDevice, scannedDevices, peers) {
                             val device = connectedDevice
                             if (device != null && device.address.equals(peerAddress, ignoreCase = true)) {
                                 device.avatarId
@@ -209,7 +227,7 @@ fun ChatDetailScreen(
                                 if (scanned != null) {
                                     scanned.avatarId
                                 } else {
-                                    messages.lastOrNull()?.avatarId ?: 1
+                                    peers.find { it.address == peerAddress }?.avatarId ?: 1
                                 }
                             }
                         }
@@ -375,98 +393,159 @@ fun ChatDetailScreen(
                             color = TheMint,
                             strokeWidth = 2.dp
                         )
-                    } else {
+                    } else if (isVoiceNoteLocked) {
                         IconButton(
                             onClick = {
-                                imagePickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
+                                isVoiceNoteLocked = false
+                                chatViewModel.cancelVoiceNoteFile(context)
                             },
-                            enabled = isConnected
+                            modifier = Modifier.padding(end = 8.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.AddCircle,
-                                contentDescription = stringResource(R.string.attach_file),
-                                tint = if (isConnected) TheMint else LatteDark
-                            )
+                            Icon(Icons.Default.Delete, contentDescription = "Cancel Voice Note", tint = Color.Red)
                         }
-                    }
-
-                    OutlinedTextField(
-                        value = typedText,
-                        onValueChange = { chatViewModel.updateTypedText(it) },
-                        modifier = Modifier.weight(1f),
-                        placeholder = { Text(stringResource(R.string.message), color = NearBlack.copy(alpha = 0.5f)) },
-                        shape = RoundedCornerShape(24.dp),
-                        enabled = !isSendingImage,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = Color.White,
-                            unfocusedContainerColor = Color.White,
-                            focusedBorderColor = LatteDark,
-                            unfocusedBorderColor = LatteDark,
-                            focusedTextColor = NearBlack,
-                            unfocusedTextColor = NearBlack
-                        ),
-                        maxLines = 4,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = {
-                            chatViewModel.sendCurrentMessage()
-                        })
-                    )
-
-                    Spacer(modifier = Modifier.width(8.dp))
-
-                    if (typedText.isNotBlank()) {
+                        
+                        Text(
+                            text = String.format(java.util.Locale.US, "%02d:%02d", voiceNoteDurationSeconds / 60, voiceNoteDurationSeconds % 60),
+                            modifier = Modifier.weight(1f),
+                            textAlign = TextAlign.Center,
+                            color = Color.Red,
+                            fontWeight = FontWeight.Bold
+                        )
+                        
                         IconButton(
-                            onClick = { chatViewModel.sendCurrentMessage() },
+                            onClick = {
+                                isVoiceNoteLocked = false
+                                chatViewModel.stopVoiceNoteAndSend(context)
+                            },
                             modifier = Modifier
                                 .size(40.dp)
                                 .clip(CircleShape)
-                                .background(if (!isSendingImage) TheMint else LatteDark),
-                            enabled = !isSendingImage
+                                .background(TheMint)
                         ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Send,
-                                contentDescription = stringResource(R.string.send_packet),
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send Voice Note", tint = Color.White, modifier = Modifier.size(18.dp))
                         }
                     } else {
-                        var isPressed by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-                        Box(
-                            contentAlignment = androidx.compose.ui.Alignment.Center,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(if (isConnected && !isSendingImage) (if (isPressed) Color.Red else TheMint) else LatteDark)
-                                .pointerInput(isConnected && !isSendingImage) {
-                                    if (!isConnected || isSendingImage) return@pointerInput
-                                    detectTapGestures(
-                                        onPress = {
-                                            if (!hasMicPermission) {
-                                                permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                                return@detectTapGestures
-                                            }
-                                            isPressed = true
-                                            chatViewModel.startRecordingVoiceNote(context)
-                                            val success = tryAwaitRelease()
-                                            isPressed = false
-                                            if (success) {
-                                                chatViewModel.stopRecordingVoiceNote(context)
-                                            } else {
-                                                chatViewModel.cancelRecordingVoiceNote(context)
+                        if (typedText.isBlank()) {
+                            IconButton(
+                                onClick = {
+                                    imagePickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                enabled = isConnected
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AddCircle,
+                                    contentDescription = stringResource(R.string.attach_file),
+                                    tint = if (isConnected) TheMint else LatteDark
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = typedText,
+                            onValueChange = { chatViewModel.updateTypedText(it) },
+                            modifier = Modifier.weight(1f),
+                            placeholder = { Text(stringResource(R.string.message), color = NearBlack.copy(alpha = 0.5f)) },
+                            shape = RoundedCornerShape(24.dp),
+                            enabled = !isSendingImage,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = Color.White,
+                                unfocusedContainerColor = Color.White,
+                                focusedBorderColor = LatteDark,
+                                unfocusedBorderColor = LatteDark,
+                                focusedTextColor = NearBlack,
+                                unfocusedTextColor = NearBlack
+                            ),
+                            maxLines = 4,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = {
+                                chatViewModel.sendCurrentMessage()
+                            })
+                        )
+
+                        Spacer(modifier = Modifier.width(8.dp))
+
+                        if (typedText.isNotBlank()) {
+                            IconButton(
+                                onClick = { chatViewModel.sendCurrentMessage() },
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(if (!isSendingImage) TheMint else LatteDark),
+                                enabled = !isSendingImage
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = stringResource(R.string.send_packet),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        } else {
+                            var isPressed by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+                            var pressStartTime by remember { mutableStateOf(0L) }
+                            
+                            Box(
+                                contentAlignment = androidx.compose.ui.Alignment.Center,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isConnected && !isSendingImage) (if (isPressed) Color.Red else TheMint) else LatteDark)
+                                    .pointerInput(isConnected && !isSendingImage) {
+                                        if (!isConnected || isSendingImage) return@pointerInput
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val down = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Main)
+                                                if (down.changes.any { it.pressed }) {
+                                                    if (!hasMicPermission) {
+                                                        permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                        continue
+                                                    }
+                                                    isPressed = true
+                                                    
+                                                    var upEvent = false
+                                                    var pttStarted = false
+                                                    
+                                                    withTimeoutOrNull(300L) {
+                                                        while (!upEvent) {
+                                                            val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Main)
+                                                            if (event.changes.all { !it.pressed }) {
+                                                                upEvent = true
+                                                            }
+                                                        }
+                                                    }
+                                                    
+                                                    if (!upEvent) {
+                                                        pttStarted = true
+                                                        chatViewModel.startLivePtt(context)
+                                                        while (!upEvent) {
+                                                            val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Main)
+                                                            if (event.changes.all { !it.pressed }) {
+                                                                upEvent = true
+                                                            }
+                                                        }
+                                                    }
+                                                    
+                                                    isPressed = false
+                                                    if (pttStarted) {
+                                                        chatViewModel.stopLivePtt(context)
+                                                    } else {
+                                                        chatViewModel.startVoiceNoteFile(context)
+                                                        isVoiceNoteLocked = true
+                                                    }
+                                                }
                                             }
                                         }
-                                    )
-                                }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Mic,
-                                contentDescription = "Record Voice Note",
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp)
-                            )
+                                    }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Mic,
+                                    contentDescription = "Record Voice Note",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -819,13 +898,13 @@ fun MessageBubble(
                                 Icon(
                                     imageVector = Icons.Default.Check,
                                     contentDescription = null,
-                                    tint = TheMint,
+                                    tint = Color(0xFF34B7F1),
                                     modifier = Modifier.size(13.dp).align(Alignment.CenterStart)
                                 )
                                 Icon(
                                     imageVector = Icons.Default.Check,
                                     contentDescription = stringResource(R.string.read),
-                                    tint = TheMint,
+                                    tint = Color(0xFF34B7F1),
                                     modifier = Modifier.size(13.dp).align(Alignment.CenterEnd)
                                 )
                             }

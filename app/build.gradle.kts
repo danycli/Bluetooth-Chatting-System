@@ -1,9 +1,20 @@
+import java.util.Properties
+import java.io.FileInputStream
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.compose.compiler)
   alias(libs.plugins.kotlin.serialization)
   alias(libs.plugins.ksp)
 }
+
+val versionProps = Properties()
+val versionPropsFile = file("../version.properties")
+if (versionPropsFile.exists()) {
+    versionProps.load(FileInputStream(versionPropsFile))
+}
+val vCode = (versionProps["VERSION_CODE"] as? String)?.toInt() ?: 1
+val vName = (versionProps["VERSION_NAME"] as? String) ?: "1.0"
 
 android {
     namespace = "com.example.bluetoothchattingsystem"
@@ -12,8 +23,8 @@ android {
         applicationId = "com.example.bluetoothchattingsystem"
         minSdk = 24
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = vCode
+        versionName = vName
     }
 
     buildTypes {
@@ -38,6 +49,12 @@ android {
         excludes += "/META-INF/{AL2.0,LGPL2.1}"
       }
     }
+    
+    sourceSets {
+        getByName("androidTest") {
+            assets.srcDirs("$projectDir/schemas")
+        }
+    }
 }
 
 kotlin {
@@ -46,6 +63,7 @@ kotlin {
 
 ksp {
     arg("room.generateKotlin", "true")
+    arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 dependencies {
@@ -57,6 +75,7 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.google.code.gson:gson:2.10.1")
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
+    implementation("org.eclipse.paho:org.eclipse.paho.client.mqttv3:1.2.5")
     testImplementation("io.mockk:mockk:1.13.10")
 
   val composeBom = platform(libs.androidx.compose.bom)
@@ -83,6 +102,7 @@ dependencies {
   // Instrumented tests
   androidTestImplementation(libs.androidx.compose.ui.test.junit4)
   debugImplementation(libs.androidx.compose.ui.test.manifest)
+  androidTestImplementation("androidx.test:rules:1.5.0")
 
   // Local tests: jUnit, coroutines, Android runner
   testImplementation(libs.junit)
@@ -106,6 +126,7 @@ dependencies {
   implementation(libs.androidx.room.runtime)
   implementation(libs.androidx.room.ktx)
   ksp(libs.androidx.room.compiler)
+  androidTestImplementation(libs.androidx.room.testing)
 
   // WorkManager
   implementation(libs.androidx.work)

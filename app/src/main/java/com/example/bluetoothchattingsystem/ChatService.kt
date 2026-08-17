@@ -50,12 +50,17 @@ class ChatService : Service() {
             .setContentIntent(pendingIntent)
             .setOngoing(true)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                1, 
-                notificationBuilder.build(), 
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-            )
+        if (Build.VERSION.SDK_INT >= 34) {
+            try {
+                startForeground(
+                    1, 
+                    notificationBuilder.build(), 
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                )
+            } catch (e: Exception) {
+                // Fallback if FGS start fails due to background restrictions
+                startForeground(1, notificationBuilder.build())
+            }
         } else {
             startForeground(1, notificationBuilder.build())
         }

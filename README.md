@@ -42,6 +42,28 @@ The native Android mobile application (B-Chat) features a robust and modern arch
 
 ---
 
+## 🌐 Network Architecture & Distinct Modes
+
+B-Chat operates strictly as an "Offline-First" application. To ensure maximum privacy and battery efficiency, all network-dependent components are instantiated *lazily* and remain completely inactive unless explicitly enabled by the user.
+
+1. **Core Offline Mode (Default)**
+   - **Status**: Always Active
+   - **Description**: Zero internet dependency. Pure peer-to-peer communication over Bluetooth Low Energy (BLE) GATT connections.
+
+2. **Wi-Fi Transfer Mode**
+   - **Status**: Lazy (Activates only during large file transfers)
+   - **Description**: Uses local Wi-Fi Direct/Hotspots for high-bandwidth file sharing between nearby peers, but never connects to the wider internet or external servers.
+
+3. **Nostr Relay (Internet Bridge) Mode**
+   - **Status**: Disabled by Default (Explicitly Opt-In)
+   - **Description**: Connects to Nostr relays (and optionally through the Tor network) to bridge offline mesh networks to remote global peers. The services remain uninstantiated until enabled in Settings.
+
+4. **Updater Mode**
+   - **Status**: Disabled by Default (Explicitly Opt-In)
+   - **Description**: Periodically queries GitHub releases to fetch APK updates.
+
+---
+
 
 ## 📂 Project Structure
 
@@ -54,7 +76,7 @@ app/src/main/java/com/example/bluetoothchattingsystem/
 │   │   ├── ChatDatabase.kt
 │   │   ├── MessageDao.kt
 │   │   └── MessageEntity.kt
-│   └── bluetooth/                  # RFCOMM socket thread management
+│   └── bluetooth/                  # BLE GATT client/server, advertiser/scanner & MTU mechanics
 │       ├── BluetoothController.kt
 │       ├── AndroidBluetoothController.kt
 │       ├── MockBluetoothController.kt

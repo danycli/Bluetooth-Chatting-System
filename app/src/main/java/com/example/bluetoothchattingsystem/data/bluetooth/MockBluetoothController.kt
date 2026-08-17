@@ -40,6 +40,10 @@ class MockBluetoothController : BluetoothController {
         return true
     }
 
+    override fun changeLocalAvatarId(avatarId: Int) {
+        // No-op for mock
+    }
+
     private val scope = CoroutineScope(Dispatchers.Main)
     private var scanJob: Job? = null
     private var connectionJob: Job? = null
@@ -103,7 +107,7 @@ class MockBluetoothController : BluetoothController {
         // Simulate remote peer replying after a delay
         scope.launch {
             delay(1500)
-            val reply = if (message.startsWith("__IMAGE_TRANSFER__|")) {
+            val reply = if (message.contains("\"t\":\"IMAGE_TRANSFER\"")) {
                 "Received your image attachment! Thanks!"
             } else {
                 mockResponses.random()
@@ -114,7 +118,7 @@ class MockBluetoothController : BluetoothController {
             if (reply == "Let's test file transfer next.") {
                 delay(3000)
                 val tinyRedPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-                val packet = "__IMAGE_TRANSFER__|${System.currentTimeMillis()}|$tinyRedPng"
+                val packet = org.json.JSONObject().apply { put("t", "IMAGE_TRANSFER"); put("ts", System.currentTimeMillis()); put("n", "Mock"); put("a", 1); put("p", tinyRedPng) }.toString()
                 _incomingMessages.emit(packet)
             }
         }

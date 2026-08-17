@@ -62,15 +62,18 @@ import com.example.bluetoothchattingsystem.ui.screens.SettingsScreen
 import com.example.bluetoothchattingsystem.ui.screens.SplashScreen
 
 @Composable
-fun MainNavigation(repository: DataRepository, deepLinkAddress: String? = null) {
+fun MainNavigation(repository: DataRepository, deepLinkEvent: Pair<String, Long>? = null) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val appUpdateManager = remember { com.example.bluetoothchattingsystem.data.update.AppUpdateManager(context) }
     val bluetoothViewModel: BluetoothViewModel = viewModel { BluetoothViewModel(repository, appUpdateManager) }
     val chatViewModel: ChatViewModel = viewModel { ChatViewModel(repository) }
 
-    // Automatically check for updates on start (respects 24h cache limit)
+    // Automatically check for updates on start (respects 24h cache limit) if enabled
     androidx.compose.runtime.LaunchedEffect(Unit) {
-        bluetoothViewModel.checkForUpdates(forceCheck = false)
+        val prefs = context.getSharedPreferences("com.example.bluetoothchattingsystem_preferences", android.content.Context.MODE_PRIVATE)
+        if (prefs.getBoolean("settings_enable_updates", false)) {
+            bluetoothViewModel.checkForUpdates(forceCheck = false)
+        }
     }
 
     // Globally listen for connection errors (e.g. peer goes out of range while chatting)
@@ -81,6 +84,20 @@ fun MainNavigation(repository: DataRepository, deepLinkAddress: String? = null) 
     }
 
     val backStack = rememberNavBackStack(Splash as NavKey)
+
+    androidx.compose.runtime.LaunchedEffect(deepLinkEvent) {
+        if (deepLinkEvent != null) {
+            val (address, _) = deepLinkEvent
+            val current = backStack.lastOrNull()
+            if (current !is ChatDetail || current.peerAddress != address) {
+                // If we are already in ChatDetail for a different peer, or anywhere else, push new ChatDetail
+                if (current is ChatDetail) {
+                    backStack.removeLastOrNull()
+                }
+                backStack.add(ChatDetail(address, "Chat"))
+            }
+        }
+    }
 
     val currentKey = backStack.lastOrNull()
 
@@ -196,8 +213,8 @@ fun MainNavigation(repository: DataRepository, deepLinkAddress: String? = null) 
                                 val hasCompletedOnboarding = prefs.getBoolean("has_completed_onboarding", false)
                                 if (hasCompletedOnboarding) {
                                     backStack.add(ChatList)
-                                    if (deepLinkAddress != null) {
-                                        backStack.add(ChatDetail(deepLinkAddress, "Chat"))
+                                    if (deepLinkEvent != null) {
+                                        backStack.add(ChatDetail(deepLinkEvent.first, "Chat"))
                                     }
                                 } else {
                                     backStack.add(Onboarding)

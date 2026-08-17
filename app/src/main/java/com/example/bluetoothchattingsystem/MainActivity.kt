@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.collectAsState
 import androidx.core.content.ContextCompat
 import com.example.bluetoothchattingsystem.data.DataRepository
 import com.example.bluetoothchattingsystem.data.bluetooth.AndroidBluetoothController
@@ -28,6 +29,16 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var bluetoothController: BluetoothController
     private lateinit var repository: DataRepository
+    private val deepLinkEvent = kotlinx.coroutines.flow.MutableStateFlow<Pair<String, Long>?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val address = intent.getStringExtra("deep_link_address")
+        if (address != null) {
+            deepLinkEvent.value = Pair(address, System.currentTimeMillis())
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -112,7 +123,10 @@ class MainActivity : ComponentActivity() {
         } else {
             startChatService()
         }
-        val deepLinkAddress = intent.getStringExtra("deep_link_address")
+        val initialAddress = intent.getStringExtra("deep_link_address")
+        if (initialAddress != null) {
+            deepLinkEvent.value = Pair(initialAddress, System.currentTimeMillis())
+        }
 
         setContent {
             BluetoothChattingSystemTheme {
@@ -153,7 +167,8 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxSize(),
                         color = Color.White
                     ) {
-                        MainNavigation(repository = repository, deepLinkAddress = deepLinkAddress)
+                        val currentDeepLink by deepLinkEvent.collectAsState()
+                        MainNavigation(repository = repository, deepLinkEvent = currentDeepLink)
                     }
                 }
             }

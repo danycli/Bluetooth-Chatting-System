@@ -99,6 +99,7 @@ fun ChatListScreen(
     modifier: Modifier = Modifier
 ) {
     val lastConversations by bluetoothViewModel.lastConversations.collectAsStateWithLifecycle()
+    val allPeers by bluetoothViewModel.allPeers.collectAsStateWithLifecycle()
     val peers by chatViewModel.peers.collectAsStateWithLifecycle()
     val connectedDevice by bluetoothViewModel.connectedDevice.collectAsStateWithLifecycle()
     
@@ -287,9 +288,10 @@ fun ChatListScreen(
                                 }
                             },
                             content = {
-                                val peer = peers.find { it.address == chat.senderAddress }
+                                val peer = allPeers.find { it.address == chat.peerId }
+                                val displayAvatarId = peer?.avatarId ?: chat.avatarId
                                 ChatListItem(
-                                    chat = chat,
+                                    chat = chat.copy(avatarId = displayAvatarId),
                                     isConnected = isConnected,
                                     isFavorite = peer?.isFavorite == true,
                                     onClick = {
@@ -490,8 +492,13 @@ fun ChatListItem(
                         )
                     }
                     Spacer(modifier = Modifier.height(2.dp))
+                    val displayMessage = when {
+                        chat.messageText.startsWith("audio:") -> "Voice Note"
+                        chat.messageText.startsWith("image:") -> "Attachment"
+                        else -> chat.messageText
+                    }
                     Text(
-                        text = chat.messageText,
+                        text = displayMessage,
                         color = NearBlack.copy(alpha = 0.6f),
                         fontSize = 13.sp,
                         maxLines = 1,
