@@ -50,3 +50,17 @@ scratch/
 temp_runner.py
 test_adv.py
 test_repo.kt
+
+# Logs, dumps and databases pulled from phones
+*.log
+*_log*.txt
+logcat_*.txt
+*_dump.xml
+*.db
+*.db-shm
+*.db-wal
+/chat_database*
+.kotlin/errors/
+
+# The original code that the rework replaced, kept locally
+rework/

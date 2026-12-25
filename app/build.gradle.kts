@@ -29,7 +29,10 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            // Phones are ARM. The Tor library for PC processors would double the download.
+            ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
@@ -47,9 +50,18 @@ android {
     packaging {
       resources {
         excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        // Tables of an algorithm this app does not use.
+        excludes += "/org/bouncycastle/pqc/**"
       }
     }
     
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            all { it.maxParallelForks = 2 }
+        }
+    }
+
     sourceSets {
         getByName("androidTest") {
             assets.srcDirs("$projectDir/schemas")
@@ -67,13 +79,10 @@ ksp {
 }
 
 dependencies {
-    implementation("org.nanohttpd:nanohttpd:2.3.1")
     // QR Code Generation and Scanning
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("com.google.code.gson:gson:2.10.1")
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
     implementation("org.eclipse.paho:org.eclipse.paho.client.mqttv3:1.2.5")
     testImplementation("io.mockk:mockk:1.13.10")
@@ -108,7 +117,6 @@ dependencies {
   testImplementation(libs.junit)
   testImplementation(libs.androidx.test.core)
   testImplementation(libs.kotlinx.coroutines.test)
-  testImplementation("io.mockk:mockk:1.13.10")
   testImplementation("org.robolectric:robolectric:4.11.1")
 
   // Instrumented tests: jUnit rules and runners
@@ -126,6 +134,7 @@ dependencies {
   implementation(libs.androidx.room.runtime)
   implementation(libs.androidx.room.ktx)
   ksp(libs.androidx.room.compiler)
+  testImplementation(libs.androidx.room.testing)
   androidTestImplementation(libs.androidx.room.testing)
 
   // WorkManager
