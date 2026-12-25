@@ -5,10 +5,9 @@
 <br>
 
 [![Android build](https://github.com/danycli/Bluetooth-Chatting-System/actions/workflows/android.yml/badge.svg)](https://github.com/danycli/Bluetooth-Chatting-System/actions/workflows/android.yml)
-![Android 7.0+](https://img.shields.io/badge/Android-7.0%2B-2FDBBD?logo=android&logoColor=white)
-![Kotlin](https://img.shields.io/badge/Kotlin-Compose-7A4BC2?logo=kotlin&logoColor=white)
-[![MIT licence](https://img.shields.io/badge/licence-MIT-00877E)](LICENSE)
-[![Stars](https://img.shields.io/github/stars/danycli/Bluetooth-Chatting-System?color=B4481C)](https://github.com/danycli/Bluetooth-Chatting-System/stargazers)
+![Android 7.0 or newer](docs/images/badge-android.svg)
+![Kotlin and Compose](docs/images/badge-kotlin.svg)
+[![MIT licence](docs/images/badge-licence.svg)](LICENSE)
 
 **No internet. No SIM. No account. No server. Just the phones around you.**
 
@@ -32,7 +31,7 @@ Phones running B-Chat find each other by themselves, connect without pairing, an
 
 ## ✨ What it can do
 
-| | |
+| Feature | What you get |
 | --- | --- |
 | 💬 **Private chats** | Delivery and read ticks, editing, delete for everyone, and replies straight from the notification |
 | 🕸️ **Mesh** | Phones in between pass messages on, so you can reach people who are out of range |
@@ -63,12 +62,7 @@ On Windows, use `.\gradlew installDebug`.
 
 ## 🧭 How it works
 
-```mermaid
-flowchart LR
-    A["📱 You"] -- "Bluetooth" --> B["📱 Someone in between"]
-    B -- "Bluetooth" --> C["📱 Your friend"]
-    B -. "carries it for later" .-> D["📱 A friend who is away"]
-```
+<img src="docs/images/how-it-works.svg" width="100%" alt="Your message goes over Bluetooth to someone in between, then to your friend. If a friend is away, it is carried until they are in reach.">
 
 1. **Find.** Every phone advertises and scans at the same time over Bluetooth Low Energy.
 2. **Connect.** Two phones agree on fresh keys. There's nothing to pair or tap.
