@@ -11,7 +11,7 @@
 
 **No internet. No SIM. No account. No server. Just the phones around you.**
 
-<a href="https://github.com/danycli/Bluetooth-Chatting-System/releases/download/v2.1/B-Chat-2.1.apk"><img src="docs/images/download.svg" alt="Download for Android" width="240"></a>
+<a href="https://github.com/danycli/Bluetooth-Chatting-System/releases/download/v2.1.1/B-Chat-2.1.1.apk"><img src="docs/images/download.svg" alt="Download for Android" width="240"></a>
 
 Free and open source · 11 MB · Android 7.0 or newer · [Website](https://danycli.github.io/Bluetooth-Chatting-System/)
 
@@ -54,7 +54,7 @@ Phones running B-Chat find each other by themselves, connect without pairing, an
 
 ## 🚀 Try it in two minutes
 
-**Download:** [get the APK](https://github.com/danycli/Bluetooth-Chatting-System/releases/download/v2.1/B-Chat-2.1.apk) on your phone, open it, and allow installing from your browser if Android asks. All versions are under [Releases](https://github.com/danycli/Bluetooth-Chatting-System/releases).
+**Download:** [get the APK](https://github.com/danycli/Bluetooth-Chatting-System/releases/download/v2.1.1/B-Chat-2.1.1.apk) on your phone, open it, and allow installing from your browser if Android asks. All versions are under [Releases](https://github.com/danycli/Bluetooth-Chatting-System/releases).
 
 > [!IMPORTANT]
 > Version 2.1 has a new, permanent app ID, so it installs next to older versions as a new app and starts without their chats. Remove the old app when you no longer need them: only one should use Bluetooth. 2.1 can talk to 2.0, but not to 1.0.

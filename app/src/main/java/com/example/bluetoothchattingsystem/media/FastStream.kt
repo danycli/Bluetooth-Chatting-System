@@ -3,6 +3,7 @@ package com.example.bluetoothchattingsystem.media
 import com.example.bluetoothchattingsystem.mesh.Crypto
 import com.example.bluetoothchattingsystem.mesh.StreamPiece
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -25,6 +26,8 @@ import java.security.MessageDigest
 object FastStream {
     private const val END = 0
     private const val MAX_PIECE = 8 * 1024
+    private const val RETRY_MS = 250L
+    private const val ATTEMPT_MS = 1_500
 
     class Server(private val item: TransferManager.Item) {
         val token: ByteArray = Crypto.randomBytes(16)
@@ -74,12 +77,14 @@ object FastStream {
     }
 
     /** True when the whole rest of the file came through. */
-    suspend fun fetch(address: String, port: Int, token: ByteArray, start: Int, connectMs: Int, onPiece: suspend (StreamPiece) -> Unit): Boolean =
+    suspend fun fetch(
+        address: String, port: Int, token: ByteArray, start: Int, connectMs: Int,
+        onTrouble: (String) -> Unit = {}, onPiece: suspend (StreamPiece) -> Unit
+    ): Boolean =
         withContext(Dispatchers.IO) {
             try {
                 val target = parse(address) ?: return@withContext false
-                Socket().use { socket ->
-                    socket.connect(InetSocketAddress(target, port), connectMs)
+                connect(InetSocketAddress(target, port), connectMs, onTrouble).use { socket ->
                     socket.soTimeout = 10_000
                     val out = DataOutputStream(socket.getOutputStream())
                     out.write(token)
@@ -96,9 +101,31 @@ object FastStream {
                 }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
+                onTrouble("ended early: $e")
                 false
             }
         }
+
+    /**
+     * Android can announce a new Wi-Fi Direct link before its route works. A call made too early leaves by
+     * another road and never gets an answer, so this makes several short calls instead of one long one.
+     */
+    private suspend fun connect(target: InetSocketAddress, withinMs: Int, onTrouble: (String) -> Unit): Socket {
+        val deadline = System.nanoTime() + withinMs * 1_000_000L
+        while (true) {
+            val left = ((deadline - System.nanoTime()) / 1_000_000).toInt().coerceAtLeast(1)
+            val socket = Socket()
+            try {
+                socket.connect(target, left.coerceAtMost(ATTEMPT_MS))
+                return socket
+            } catch (e: IOException) {
+                socket.close()
+                if (left <= RETRY_MS) throw e
+                onTrouble("not connected yet: $e")
+                delay(RETRY_MS)
+            }
+        }
+    }
 
     /** This phone's addresses on local networks. */
     fun localAddresses(): List<String> = runCatching {

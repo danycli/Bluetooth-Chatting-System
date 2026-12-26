@@ -1,0 +1,1 @@
+• Big files between two phones without a shared Wi-Fi network no longer drop back to slow Bluetooth so easily.

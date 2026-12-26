@@ -2,6 +2,9 @@
 
 Newest first. Iterations 1 to 32 describe the original hackathon version (1.0), which 2.0 replaced.
 
+## 2.1.1
+*   **Big files over Wi-Fi Direct no longer give up too early.** The app called the other phone before Android had finished setting up the link, so the transfer sometimes went on over slow Bluetooth. It now tries several times. Found and checked with two real phones.
+
 ## 2.1
 *   **A permanent app ID**, `io.github.danycli.bchat`, because app stores refuse IDs that start with `com.example`. To Android this is a new app: it installs next to older versions and starts without their chats.
 *   **Works with 2.0**: messages, files and the relay are unchanged.

@@ -477,7 +477,7 @@ class ChatRepository(private val app: Application, private val db: ChatDatabase,
             for (address in addresses) {
                 val start = withContext(meshScope.coroutineContext.minusKey(kotlinx.coroutines.Job)) { transfers.missingFrom(id) } ?: return
                 transfers.setFast(id, true)
-                val done = FastStream.fetch(address, offer.port, offer.token, start, 5_000) { piece ->
+                val done = FastStream.fetch(address, offer.port, offer.token, start, if (direct) 10_000 else 5_000, { Log.w("FastStream", it) }) { piece ->
                     withContext(meshScope.coroutineContext.minusKey(kotlinx.coroutines.Job)) { transfers.onChunk(from, piece) }
                 }
                 if (done) return

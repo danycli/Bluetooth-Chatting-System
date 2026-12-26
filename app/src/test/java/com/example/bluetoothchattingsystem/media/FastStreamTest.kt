@@ -14,6 +14,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.net.ServerSocket
 import kotlin.random.Random
 
 class FastStreamTest {
@@ -33,6 +36,27 @@ class FastStreamTest {
         val out = ByteArrayOutputStream()
         pieces.forEach { out.write(it.open(item.key)) }
         assertArrayEquals(content.copyOfRange(7 * 2048, content.size), out.toByteArray())
+    }
+
+    @Test fun `a link that is not ready yet is tried again`() = runBlocking {
+        val port = ServerSocket(0).use { it.localPort }
+        val token = ByteArray(16) { 5 }
+        val late = async(Dispatchers.IO) {
+            Thread.sleep(700)
+            ServerSocket(port).use { server ->
+                server.soTimeout = 10_000
+                server.accept().use { client ->
+                    val input = DataInputStream(client.getInputStream())
+                    val got = ByteArray(16).also { input.readFully(it) }
+                    input.readInt()
+                    DataOutputStream(client.getOutputStream()).writeInt(0)
+                    input.read()
+                    got
+                }
+            }
+        }
+        assertTrue(FastStream.fetch("127.0.0.1", port, token, 0, 5_000) { })
+        assertArrayEquals(token, late.await())
     }
 
     @Test fun `nobody listening is a quick no`() = runBlocking {
