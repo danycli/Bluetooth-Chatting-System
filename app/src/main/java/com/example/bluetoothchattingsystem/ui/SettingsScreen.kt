@@ -205,17 +205,23 @@ fun SettingsScreen(repository: ChatRepository, settings: SettingsState, snackbar
             set { it.copy(demo = on) }
             ChatService.sync(app)
         }
-        Toggle("Look for updates daily", "Asks GitHub for the latest version", settings.updates) { on ->
-            set { it.copy(updates = on) }
-            app.scheduleUpdateChecks(on)
-        }
-        Item("Check for updates now", if (checking) "Checking" else "Installed: ${remember { AppUpdateManager(context).getInstalledVersionName() }}") {
-            if (!checking) scope.launch {
-                checking = true
-                update = AppUpdateManager(context).checkForUpdates(force = true)
-                checking = false
-                if (update == null) snackbar.showSnackbar("Couldn't find a newer version.")
+        if (remember { AppUpdateManager.updatesByStore(context) }) Item("Version", remember { AppUpdateManager(context).getInstalledVersionName() })
+        else {
+            Toggle("Look for updates daily", "Asks GitHub for the latest version", settings.updates) { on ->
+                set { it.copy(updates = on) }
+                app.scheduleUpdateChecks(on)
             }
+            Item("Check for updates now", if (checking) "Checking" else "Installed: ${remember { AppUpdateManager(context).getInstalledVersionName() }}") {
+                if (!checking) scope.launch {
+                    checking = true
+                    update = AppUpdateManager(context).checkForUpdates(force = true)
+                    checking = false
+                    if (update == null) snackbar.showSnackbar("Couldn't find a newer version.")
+                }
+            }
+        }
+        Item("Privacy policy", "What stays on your phone, and what doesn't") {
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://danycli.github.io/Bluetooth-Chatting-System/privacy.html"))) }
         }
 
         SectionLabel("Mesh")

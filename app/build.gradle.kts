@@ -20,7 +20,8 @@ android {
     namespace = "com.example.bluetoothchattingsystem"
     compileSdk = 36
     defaultConfig {
-        applicationId = "com.example.bluetoothchattingsystem"
+        // Never change this again: to Android, another ID is another app, without the old chats.
+        applicationId = "io.github.danycli.bchat"
         minSdk = 24
         targetSdk = 36
         versionCode = vCode
@@ -56,6 +57,11 @@ android {
       aidl = false
       buildConfig = false
       shaders = false
+    }
+
+    // A block only Google can read. F-Droid refuses APKs that carry it.
+    dependenciesInfo {
+        includeInApk = false
     }
 
     packaging {

@@ -2,6 +2,13 @@
 
 Newest first. Iterations 1 to 32 describe the original hackathon version (1.0), which 2.0 replaced.
 
+## 2.1
+*   **A permanent app ID**, `io.github.danycli.bchat`, because app stores refuse IDs that start with `com.example`. To Android this is a new app: it installs next to older versions and starts without their chats.
+*   **Works with 2.0**: messages, files and the relay are unchanged.
+*   **Updates come from the store** if the app was installed from one. The GitHub check is hidden there.
+*   **Privacy policy**, linked under **You**.
+*   **Ready for app stores**: listing texts, pictures and change notes in `fastlane/`.
+
 ## 2.0
 *   **New protocol**: working end-to-end encryption, stable identities, multi-hop routing, and store-and-forward that survives a restart. Not compatible with earlier versions.
 *   **Rewritten Bluetooth layer**: every phone advertises, scans, serves and connects at the same time, with flow control in place of fixed delays.

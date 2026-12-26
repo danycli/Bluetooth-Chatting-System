@@ -11,7 +11,7 @@
 
 **No internet. No SIM. No account. No server. Just the phones around you.**
 
-<a href="https://github.com/danycli/Bluetooth-Chatting-System/releases/download/v2.0/B-Chat-2.0.apk"><img src="docs/images/download.svg" alt="Download for Android" width="240"></a>
+<a href="https://github.com/danycli/Bluetooth-Chatting-System/releases/download/v2.1/B-Chat-2.1.apk"><img src="docs/images/download.svg" alt="Download for Android" width="240"></a>
 
 Free and open source · 11 MB · Android 7.0 or newer · [Website](https://danycli.github.io/Bluetooth-Chatting-System/)
 
@@ -24,6 +24,10 @@ Free and open source · 11 MB · Android 7.0 or newer · [Website](https://danyc
 The network is down. The mountain has no signal. The stadium has 50,000 people on one mast. **Your phone still has Bluetooth**, and that's all B-Chat needs.
 
 Phones running B-Chat find each other by themselves, connect without pairing, and pass encrypted messages along until they arrive, even to people you can't reach directly.
+
+<a href="https://danycli.github.io/Bluetooth-Chatting-System/#film"><img src="docs/images/film.webp" width="100%" alt="Clip from the B-Chat film: a chat on a phone in the mountains, then a message hopping across five phones until it is delivered."></a>
+
+<div align="center"><a href="https://danycli.github.io/Bluetooth-Chatting-System/#film">▶ Watch the whole film with sound (33 seconds)</a></div>
 
 <img src="docs/images/how-it-works.svg" width="100%" alt="Your message goes over Bluetooth to someone in between, then to your friend. If a friend is away, it is carried until they are in reach.">
 
@@ -50,10 +54,10 @@ Phones running B-Chat find each other by themselves, connect without pairing, an
 
 ## 🚀 Try it in two minutes
 
-**Download:** [get the APK](https://github.com/danycli/Bluetooth-Chatting-System/releases/download/v2.0/B-Chat-2.0.apk) on your phone, open it, and allow installing from your browser if Android asks. All versions are under [Releases](https://github.com/danycli/Bluetooth-Chatting-System/releases).
+**Download:** [get the APK](https://github.com/danycli/Bluetooth-Chatting-System/releases/download/v2.1/B-Chat-2.1.apk) on your phone, open it, and allow installing from your browser if Android asks. All versions are under [Releases](https://github.com/danycli/Bluetooth-Chatting-System/releases).
 
 > [!IMPORTANT]
-> Version 1.0 is the original hackathon app. It can't talk to 2.0 or update to it: uninstall it first, which deletes its chats.
+> Version 2.1 has a new, permanent app ID, so it installs next to older versions as a new app and starts without their chats. Remove the old app when you no longer need them: only one should use Bluetooth. 2.1 can talk to 2.0, but not to 1.0.
 
 **Or build it yourself** with [Android Studio](https://developer.android.com/studio):
 
@@ -156,4 +160,4 @@ B-Chat began at the **BUILD WITH AI** hackathon at COMSATS University Islamabad,
 
 ## 📄 Licence
 
-[MIT](LICENSE). Bundled code from other projects is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[MIT](LICENSE). The app collects nothing: see the [privacy policy](https://danycli.github.io/Bluetooth-Chatting-System/privacy.html). Bundled code from other projects is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

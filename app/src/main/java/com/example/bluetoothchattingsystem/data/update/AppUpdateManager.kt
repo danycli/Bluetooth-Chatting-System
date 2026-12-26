@@ -23,6 +23,19 @@ class AppUpdateManager(
         private const val KEY_CACHED_RELEASE_DATE = "cached_update_release_date"
         private const val KEY_CACHED_DOWNLOAD_URL = "cached_update_download_url"
         private const val CACHE_DURATION_MS = 24 * 60 * 60 * 1000L // 24 hours
+
+        private val STORES = setOf(
+            "com.android.vending", "org.fdroid.fdroid", "org.fdroid.basic", "com.aurora.store",
+            "com.sec.android.app.samsungapps", "com.huawei.appmarket", "com.xiaomi.mipicks", "com.amazon.venezia"
+        )
+
+        /** A store brings its own updates, and its copy may be signed differently from the one on GitHub. */
+        fun updatesByStore(context: Context): Boolean = runCatching {
+            val manager = context.packageManager
+            val installer = if (Build.VERSION.SDK_INT >= 30) manager.getInstallSourceInfo(context.packageName).installingPackageName
+            else @Suppress("DEPRECATION") manager.getInstallerPackageName(context.packageName)
+            installer in STORES
+        }.getOrDefault(false)
     }
 
     suspend fun checkForUpdates(force: Boolean = false): AppUpdateInfo? = withContext(Dispatchers.IO) {

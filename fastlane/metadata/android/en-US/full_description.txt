@@ -1,0 +1,29 @@
+The network is down. The mountain has no signal. The stadium has 50,000 people on one mast. Your phone still has Bluetooth, and that's all B-Chat needs.
+
+Phones running B-Chat find each other by themselves, connect without pairing, and pass encrypted messages along until they arrive, even to people you can't reach directly.
+
+WHAT YOU GET
+• Private chats with delivery and read ticks, editing, and delete for everyone
+• A mesh: phones in between pass your messages on, but can't read them
+• Messages that wait for people who are away and reach them later
+• Photos, files, voice notes and your location, with transfers that resume
+• Hold to talk: live voice to someone in reach, like a walkie-talkie
+• Around: a public room for everyone nearby
+• QR codes to make sure you're talking to the right person
+• Light and dark theme
+
+TRY IT WITH ONE PHONE
+Turn on Practice mode and write to two made-up people. It runs the real mesh inside the app.
+
+PRIVATE BY DESIGN
+No account, no phone number, no ads, no tracking. Your keys are made on your phone. "Erase everything" removes your chats and your identity.
+
+OPTIONAL INTERNET BRIDGE
+Off unless you turn it on. It carries encrypted messages through a public relay to people who are far away, and can hide your address with Tor.
+
+GOOD TO KNOW
+• Both phones need B-Chat, and it's Android only.
+• Range depends on the phones and the walls between them.
+• The encryption follows published designs but hasn't been reviewed by a security expert. Don't rely on it where lives depend on it.
+
+Free and open source: https://github.com/danycli/Bluetooth-Chatting-System

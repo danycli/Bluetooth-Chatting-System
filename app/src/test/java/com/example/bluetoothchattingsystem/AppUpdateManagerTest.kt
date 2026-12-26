@@ -55,6 +55,16 @@ class AppUpdateManagerTest {
     }
 
     @Test
+    fun onlyStoresTakeOverUpdates() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<Context>()
+        val installer = org.robolectric.Shadows.shadowOf(app.packageManager)
+        for ((name, expected) in listOf("com.android.vending" to true, "org.fdroid.fdroid" to true, "com.google.android.packageinstaller" to false)) {
+            installer.setInstallSourceInfo(app.packageName, name, name)
+            org.junit.Assert.assertEquals(name, expected, AppUpdateManager.updatesByStore(app))
+        }
+    }
+
+    @Test
     fun testVersionCodeComparisonPrefersNewerVersion() = runBlocking {
         // Latest version is 2
         coEvery { primarySource.fetchLatestVersion() } returns AppUpdateInfo(

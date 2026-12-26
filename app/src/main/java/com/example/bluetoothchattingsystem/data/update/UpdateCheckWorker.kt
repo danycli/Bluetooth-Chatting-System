@@ -28,8 +28,8 @@ class UpdateCheckWorker(
         
         val updatesEnabled = Settings(applicationContext).now.updates
 
-        if (!updatesEnabled) {
-            Log.d("UpdateCheckWorker", "Automatic updates are disabled by user. Aborting check.")
+        if (!updatesEnabled || AppUpdateManager.updatesByStore(applicationContext)) {
+            Log.d("UpdateCheckWorker", "Update checks are off, or a store takes care of them.")
             return Result.success()
         }
 
