@@ -209,7 +209,8 @@ class MeshEngine(
     fun start() {
         if (main != null) return
         main = scope.launch {
-            store.loadAll().forEach { waiting[it.key] = Waiting(it) }
+            // Something sent while this loads is stored already, and must keep what it knows about its attempts.
+            store.loadAll().forEach { waiting.getOrPut(it.key) { Waiting(it) } }
             publish()
             launch {
                 while (isActive) {

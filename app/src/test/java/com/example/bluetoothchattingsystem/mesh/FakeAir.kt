@@ -1,5 +1,6 @@
 package com.example.bluetoothchattingsystem.mesh
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.TestScope
@@ -99,7 +100,9 @@ class FakeAir(private val test: TestScope, private val scope: CoroutineScope, pr
 
 class MemoryStore : CourierStore {
     val entries = LinkedHashMap<String, CourierEntry>()
-    override suspend fun loadAll() = entries.values.toList()
+    /** Loading waits for this, to try what happens meanwhile. */
+    var ready = CompletableDeferred(Unit)
+    override suspend fun loadAll(): List<CourierEntry> { ready.await(); return entries.values.toList() }
     override suspend fun put(entry: CourierEntry) { entries[entry.key] = entry }
     override suspend fun remove(keys: List<String>) { keys.forEach { entries.remove(it) } }
 }

@@ -109,11 +109,11 @@ class ChatRepositoryTest {
     @Test fun `a message crosses a hop, is read and answered, also after deleting all chats`() = practice {
         for (round in 1..2) {
             val omar = idOf("Omar")
-            assertTrue(repository.sendText(omar, "hello $round"))
+            assertTrue("sending in round $round", repository.sendText(omar, "hello $round"))
             waitFor(omar) { it.message.body == "hello $round" && it.message.status == MessageStatus.READ }
             waitFor(omar) { !it.message.outgoing }
             repository.clearAllThreads()
-            assertTrue(texts(omar).isEmpty())
+            assertEquals("left over in round $round", emptyList<String>(), texts(omar))
         }
     }
 

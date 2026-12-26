@@ -1,5 +1,6 @@
 package com.example.bluetoothchattingsystem.mesh
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -292,6 +293,14 @@ class MeshEngineTest {
         assertEquals(2, a.unroutable.size)
         b.engine.inject(a.unroutable[1]); pass(1_000)
         assertEquals(listOf("lost by the relay"), b.texts)
+    }
+
+    @Test
+    fun `a message sent while old mail is still loading goes to the bridge once`() = mesh { air ->
+        val store = MemoryStore().apply { ready = CompletableDeferred() }
+        val a = air.Node("a", store = store); val b = air.Node("b")
+        a.text(b, "early bird"); store.ready.complete(Unit); pass(60_000)
+        assertEquals(1, a.unroutable.size)
     }
 
     @Test
