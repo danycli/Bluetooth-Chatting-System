@@ -25,4 +25,4 @@ Thank you for helping. Small fixes are as welcome as big ones.
 
 ## Security problems
 
-Please don't post details of a serious weakness in a public issue. Open one that only asks for a private contact.
+Please report them privately. [SECURITY.md](SECURITY.md) explains how.

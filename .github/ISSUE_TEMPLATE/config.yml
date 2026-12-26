@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Question, or how it ran on your phone
+    url: https://github.com/danycli/Bluetooth-Chatting-System/discussions
+    about: Ask anything, or tell us which phones you tried
+  - name: Security problem
+    url: https://github.com/danycli/Bluetooth-Chatting-System/security/advisories/new
+    about: Report it privately

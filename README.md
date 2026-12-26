@@ -11,6 +11,10 @@
 
 **No internet. No SIM. No account. No server. Just the phones around you.**
 
+<a href="https://github.com/danycli/Bluetooth-Chatting-System/releases/download/v2.0/B-Chat-2.0.apk"><img src="docs/images/download.svg" alt="Download for Android" width="240"></a>
+
+Free and open source · 11 MB · Android 7.0 or newer · [Website](https://danycli.github.io/Bluetooth-Chatting-System/)
+
 [Try it](#-try-it-in-two-minutes) · [Features](#-what-it-can-do) · [How it works](#-how-it-works) · [Security](#-security) · [Contribute](#-contribute)
 
 </div>
@@ -20,6 +24,8 @@
 The network is down. The mountain has no signal. The stadium has 50,000 people on one mast. **Your phone still has Bluetooth**, and that's all B-Chat needs.
 
 Phones running B-Chat find each other by themselves, connect without pairing, and pass encrypted messages along until they arrive, even to people you can't reach directly.
+
+<img src="docs/images/how-it-works.svg" width="100%" alt="Your message goes over Bluetooth to someone in between, then to your friend. If a friend is away, it is carried until they are in reach.">
 
 <div align="center">
 
@@ -44,7 +50,7 @@ Phones running B-Chat find each other by themselves, connect without pairing, an
 
 ## 🚀 Try it in two minutes
 
-**Download:** get the APK of version 2.0 or newer from [Releases](https://github.com/danycli/Bluetooth-Chatting-System/releases) and open it on a phone with Android 7.0 or newer.
+**Download:** [get the APK](https://github.com/danycli/Bluetooth-Chatting-System/releases/download/v2.0/B-Chat-2.0.apk) on your phone, open it, and allow installing from your browser if Android asks. All versions are under [Releases](https://github.com/danycli/Bluetooth-Chatting-System/releases).
 
 > [!IMPORTANT]
 > Version 1.0 is the original hackathon app. It can't talk to 2.0 or update to it: uninstall it first, which deletes its chats.
@@ -65,8 +71,6 @@ Then:
 - **Two phones:** install it on both, turn on Bluetooth, and open **Nearby**.
 
 ## 🧭 How it works
-
-<img src="docs/images/how-it-works.svg" width="100%" alt="Your message goes over Bluetooth to someone in between, then to your friend. If a friend is away, it is carried until they are in reach.">
 
 1. **Find.** Every phone advertises and scans at the same time over Bluetooth Low Energy.
 2. **Connect.** Two phones agree on fresh keys. There's nothing to pair or tap.
@@ -133,14 +137,16 @@ No. It's Android only for now.
 </details>
 
 <details>
-<summary><b>Can it talk to other mesh messengers?</b></summary>
+<summary><b>How is it different from bitchat?</b></summary>
 
-No, B-Chat has its own protocol. Both phones need a recent version of B-Chat.
+<a href="https://github.com/permissionlesstech/bitchat-android">bitchat</a> is the best-known app of this kind, and it also works with iPhones. If you need that, use it. B-Chat is built to feel like the messenger you already use, and its practice mode lets you try the mesh with a single phone. The two can't talk to each other, because B-Chat has its own protocol.
 </details>
 
 ## 🤝 Contribute
 
-Ideas, bug reports and pull requests are welcome, and testing on different phones helps most. Start with [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Tried it on your phone?** [Tell us the model and how it went](https://github.com/danycli/Bluetooth-Chatting-System/discussions). This helps most.
+- **Found a bug or have an idea?** [Open an issue](https://github.com/danycli/Bluetooth-Chatting-System/issues/new/choose).
+- **Want to code?** Pick a [good first issue](https://github.com/danycli/Bluetooth-Chatting-System/labels/good%20first%20issue) and read [CONTRIBUTING.md](CONTRIBUTING.md).
 
 **If you like the idea of phones that don't need a network, give it a ⭐. It helps other people find it.**
 
