@@ -27,8 +27,19 @@ android {
         versionName = vName
     }
 
+    // The release key lives outside the project. Without it, release builds are simply left unsigned.
+    val keyFile = File(System.getProperty("user.home"), ".bchat-signing/keystore.properties")
+    val releaseKey = if (!keyFile.exists()) null else signingConfigs.create("release") {
+        val key = Properties().apply { keyFile.inputStream().use { load(it) } }
+        storeFile = File(key.getProperty("storeFile"))
+        storePassword = key.getProperty("storePassword")
+        keyAlias = key.getProperty("keyAlias")
+        keyPassword = key.getProperty("keyPassword")
+    }
+
     buildTypes {
         release {
+            signingConfig = releaseKey
             isMinifyEnabled = true
             isShrinkResources = true
             // Phones are ARM. The Tor library for PC processors would double the download.

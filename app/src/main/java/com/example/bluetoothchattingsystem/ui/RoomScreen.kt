@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -22,8 +23,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -66,6 +69,7 @@ fun RoomScreen(repository: ChatRepository, settings: SettingsState, snackbar: Sn
     val posts by remember(room) { repository.posts(room) }.collectAsStateWithLifecycle(emptyList())
     val people by repository.known.collectAsStateWithLifecycle(emptyList())
     val blocked = remember(people) { people.filter { it.isBlocked }.mapTo(HashSet()) { it.peerId } }
+    val verified = remember(people) { people.filter { it.isVerified }.mapTo(HashSet()) { it.peerId } }
     val shown = posts.filter { it.authorId !in blocked }
     val list = rememberLazyListState()
     LaunchedEffect(shown.firstOrNull()?.id) { if (list.firstVisibleItemIndex <= 2) list.animateScrollToItem(0) }
@@ -112,7 +116,7 @@ fun RoomScreen(repository: ChatRepository, settings: SettingsState, snackbar: Sn
             Modifier.weight(1f).fillMaxWidth(), list, reverseLayout = true, contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            items(shown, key = { it.id }) { Post(it) }
+            items(shown, key = { it.id }) { Post(it, it.authorId in verified) }
             if (shown.isEmpty()) item {
                 EmptyState(Icons.Rounded.Campaign, "It's quiet here", "Ask a question or share news. Everyone in reach sees it, and phones pass it on.")
             }
@@ -126,7 +130,7 @@ fun RoomScreen(repository: ChatRepository, settings: SettingsState, snackbar: Sn
 }
 
 @Composable
-private fun Post(post: RoomPostEntity) {
+private fun Post(post: RoomPostEntity, verified: Boolean) {
     val context = LocalContext.current
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (post.mine) Arrangement.End else Arrangement.Start) {
         if (!post.mine) {
@@ -141,6 +145,8 @@ private fun Post(post: RoomPostEntity) {
             val ink = if (post.mine) tones.onBubbleMine else MaterialTheme.colorScheme.onSurface
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (!post.mine) Text(post.name, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f, fill = false), maxLines = 1)
+                // Names are free to choose, so this is what tells a friend from someone using their name.
+                if (verified) Icon(Icons.Rounded.Verified, "Verified", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
                 Text(listTime(context, post.at), style = MaterialTheme.typography.labelSmall, color = ink.copy(alpha = 0.7f))
             }
             Text(post.text, style = MaterialTheme.typography.bodyLarge, color = ink)

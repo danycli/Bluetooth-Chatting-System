@@ -11,8 +11,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import java.io.File
 
 @Database(
-    entities = [MessageEntity::class, AttachmentEntity::class, PeerEntity::class, CourierRow::class, RoomPostEntity::class],
-    version = 11,
+    entities = [MessageEntity::class, AttachmentEntity::class, PeerEntity::class, CourierRow::class, RoomPostEntity::class, RemovedRow::class],
+    version = 12,
     exportSchema = true
 )
 abstract class ChatDatabase : RoomDatabase() {
@@ -89,10 +89,16 @@ abstract class ChatDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `removed` (`id` TEXT NOT NULL, `peerId` TEXT NOT NULL, `at` INTEGER NOT NULL, PRIMARY KEY(`id`, `peerId`))")
+            }
+        }
+
         fun open(context: Context): ChatDatabase {
             setAsideAncient(context.getDatabasePath(NAME))
             return Room.databaseBuilder(context.applicationContext, ChatDatabase::class.java, NAME)
-                .addMigrations(MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
+                .addMigrations(MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
                 .build()
         }
 

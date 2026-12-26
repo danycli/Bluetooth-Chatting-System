@@ -2,19 +2,23 @@ package com.example.bluetoothchattingsystem.data
 
 import android.app.Application
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
 import com.example.bluetoothchattingsystem.ble.Beacon
 import com.example.bluetoothchattingsystem.ble.BleTransport
 import com.example.bluetoothchattingsystem.bridge.MqttBridge
+import com.example.bluetoothchattingsystem.bridge.BridgeState
 import com.example.bluetoothchattingsystem.bridge.TorProxy
 import com.example.bluetoothchattingsystem.data.local.AttachmentEntity
 import com.example.bluetoothchattingsystem.data.local.ChatDatabase
 import com.example.bluetoothchattingsystem.data.local.CourierRow
 import com.example.bluetoothchattingsystem.data.local.MediaState
+import com.example.bluetoothchattingsystem.data.local.MessageDao
 import com.example.bluetoothchattingsystem.data.local.MessageEntity
 import com.example.bluetoothchattingsystem.data.local.MessageKind
 import com.example.bluetoothchattingsystem.data.local.MessageStatus
 import com.example.bluetoothchattingsystem.data.local.PeerEntity
+import com.example.bluetoothchattingsystem.data.local.RemovedRow
 import com.example.bluetoothchattingsystem.data.local.RoomPostEntity
 import com.example.bluetoothchattingsystem.demo.DemoMesh
 import com.example.bluetoothchattingsystem.media.FastStream
@@ -38,6 +42,7 @@ import com.example.bluetoothchattingsystem.mesh.MeshListener
 import com.example.bluetoothchattingsystem.mesh.MeshPeer
 import com.example.bluetoothchattingsystem.mesh.Packet
 import com.example.bluetoothchattingsystem.mesh.PeerKeys
+import com.example.bluetoothchattingsystem.mesh.PublicPost
 import com.example.bluetoothchattingsystem.mesh.Profile
 import com.example.bluetoothchattingsystem.mesh.StreamPiece
 import com.example.bluetoothchattingsystem.mesh.truncateUtf8
@@ -45,19 +50,23 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
 /** Someone talking to us live, or us talking to them. */
@@ -106,6 +115,7 @@ class ChatRepository(private val app: Application, private val db: ChatDatabase,
 
     @Volatile private var openThread: String? = null
     @Volatile private var visible = false
+    private val autoLoads = AutoLoads()
     private val sending = Mutex()
 
     fun start() {
@@ -113,10 +123,12 @@ class ChatRepository(private val app: Application, private val db: ChatDatabase,
         scope.launch { engine.localPeers = DemoMesh.peerIds() }
         scope.launch {
             engine.setBlocked(people.blocked().toSet())
+            messages.forgetRemoved(System.currentTimeMillis() - MessageDao.REMEMBER_MS)
             people.forgetStrangers(System.currentTimeMillis() - 30L * 24 * 3600 * 1000)
             messages.deleteOrphanAttachments()
             room.prune(System.currentTimeMillis() - 3L * 24 * 3600 * 1000)
         }
+        scope.launch { people.chosen().distinctUntilChanged().collect { engine.known = it.toHashSet() } }
         scope.launch {
             var before = emptySet<String>()
             engine.peers.collect { now ->
@@ -140,18 +152,33 @@ class ChatRepository(private val app: Application, private val db: ChatDatabase,
                     demo?.stop()
                     if (demo != null) engine.forgetRoom()
                     demo = null
-                    radio.start()
+                    // Started by Android without a screen, for example to look for updates: stay quiet unless asked to stay reachable.
+                    if (visible || settings.now.background) radio.start()
                 }
             }
         }
         scope.launch {
             settings.state.map { (it.bridge && it.onboarded) to it.tor }.distinctUntilChanged().collect { (on, viaTor) ->
                 bridge.stop()
+                offeredAt = 0
                 if (on && viaTor) tor.start() else tor.stop()
                 if (on) bridge.start()
             }
         }
+        scope.launch {
+            // What was written while the relay was off or unreachable goes out now, and again now and then until it is confirmed.
+            bridge.state.collectLatest { state ->
+                while (state == BridgeState.ONLINE) {
+                    val wait = offeredAt + OFFER_EVERY_MS - SystemClock.elapsedRealtime()
+                    if (offeredAt != 0L && wait > 0) delay(wait)
+                    offeredAt = SystemClock.elapsedRealtime()
+                    engine.offerAgain()
+                }
+            }
+        }
     }
+
+    @Volatile private var offeredAt = 0L
 
     private suspend fun bridgeEndpoint(): String =
         if (settings.now.tor) "tcp://127.0.0.1:${tor.tunnelTo(MqttBridge.HOST, MqttBridge.TLS_PORT)}"
@@ -164,7 +191,10 @@ class ChatRepository(private val app: Application, private val db: ChatDatabase,
             stopTalking()
             endIncomingCall()
         }
-        openThread?.takeIf { value }?.let { id -> scope.launch { markRead(id) } }
+        openThread?.takeIf { value }?.let { id ->
+            notifier.clear(id)
+            scope.launch { markRead(id) }
+        }
     }
 
     // region Conversations
@@ -173,15 +203,18 @@ class ChatRepository(private val app: Application, private val db: ChatDatabase,
     fun person(peerId: String) = people.watch(peerId)
 
     /** Tell the repository which chat is on screen, so it is marked read and does not notify. */
-    fun setOpenThread(peerId: String?) {
+    fun openThread(peerId: String) {
         openThread = peerId
-        if (peerId != null) {
-            notifier.clear(peerId)
-            scope.launch {
-                engine.peers.value[peerId]?.let { listener.ensurePerson(it.keys) }
-                markRead(peerId)
-            }
+        notifier.clear(peerId)
+        scope.launch {
+            engine.peers.value[peerId]?.let { listener.ensurePerson(it.keys) }
+            markRead(peerId)
         }
+    }
+
+    /** A chat may close after the next one has opened, which must stay open. */
+    fun closeThread(peerId: String) {
+        if (openThread == peerId) openThread = null
     }
 
     private suspend fun markRead(peerId: String) {
@@ -232,7 +265,8 @@ class ChatRepository(private val app: Application, private val db: ChatDatabase,
         content.id, peerId, true, kind, body, content.sentAt, content.sentAt, MessageStatus.WAITING, isRead = true
     )
 
-    suspend fun edit(message: MessageEntity, text: String) {
+    suspend fun edit(messageId: String, text: String) {
+        val message = messages.find(messageId) ?: return
         val body = text.trim().truncateUtf8(Content.MAX_TEXT_BYTES)
         if (body.isEmpty() || body == message.body) return
         val now = System.currentTimeMillis()
@@ -241,10 +275,9 @@ class ChatRepository(private val app: Application, private val db: ChatDatabase,
     }
 
     suspend fun deleteForMe(message: MessageEntity) {
-        transfers.cancel(message.id)
+        stopTransfer(message.id)
         messages.attachment(message.id)?.let { files.delete(it.path) }
-        messages.deleteAttachment(message.id)
-        messages.delete(message.id)
+        messages.removeForGood(message.id, System.currentTimeMillis())
     }
 
     suspend fun deleteForEveryone(message: MessageEntity) {
@@ -255,8 +288,17 @@ class ChatRepository(private val app: Application, private val db: ChatDatabase,
         keysOf(message.peerId)?.let { engine.send(it, content(Body.Delete(message.id))) }
     }
 
-    private suspend fun dropMedia(id: String) {
+    private fun stopTransfer(id: String) {
         transfers.cancel(id)
+        loadNext(id)
+    }
+
+    private fun loadNext(finished: String) {
+        autoLoads.ended(finished)?.let { next -> scope.launch { download(next) } }
+    }
+
+    private suspend fun dropMedia(id: String) {
+        stopTransfer(id)
         messages.attachment(id)?.let { files.delete(it.path) }
         messages.deleteAttachment(id)
     }
@@ -277,17 +319,23 @@ class ChatRepository(private val app: Application, private val db: ChatDatabase,
     suspend fun clearThread(peerId: String) {
         messages.waitingIds(peerId).forEach { engine.cancel(it) }
         messages.attachmentsOf(peerId).forEach { dropMedia(it.messageId) }
-        messages.deleteThread(peerId)
+        messages.removeThreadForGood(peerId, System.currentTimeMillis())
         notifier.clear(peerId)
     }
 
     suspend fun clearAllThreads() {
-        messages.deleteAll()
-        messages.deleteOrphanAttachments()
+        autoLoads.clear()
+        transfers.cancelAll()
+        messages.removeAllForGood(System.currentTimeMillis())
         engine.clear()
         files.deleteAll()
         room.deleteAll()
         notifier.clearAll()
+        // The practice people were connected through the links that were just dropped.
+        demo?.let {
+            it.stop()
+            demo = DemoMesh(engine).also { fresh -> fresh.start() }
+        }
     }
 
     suspend fun setFavorite(peerId: String, on: Boolean) = people.setFavorite(peerId, on)
@@ -346,7 +394,11 @@ class ChatRepository(private val app: Application, private val db: ChatDatabase,
     }
 
     suspend fun sendVoice(peerId: String, take: VoiceRecorder.Take): Boolean {
-        val keys = keysOf(peerId) ?: return false
+        val keys = keysOf(peerId)
+        if (keys == null) {
+            take.file.delete()
+            return false
+        }
         val id = ContentId.new()
         val file = files.fileFor(id, "voice.m4a")
         withContext(Dispatchers.IO) {
@@ -362,14 +414,20 @@ class ChatRepository(private val app: Application, private val db: ChatDatabase,
         to: PeerKeys, id: String, kind: MessageKind, file: File, name: String, mime: String,
         durationMs: Int = 0, width: Int = 0, height: Int = 0, waveform: ByteArray = ByteArray(0)
     ) {
-        val attachment = AttachmentEntity(
-            id, name, mime, file.length(), withContext(Dispatchers.IO) { file.sha256() }, Crypto.randomBytes(32),
-            file.path, MediaState.OFFERED, 0, durationMs, width, height, waveform
-        )
-        val content = Content(id, System.currentTimeMillis(), Body.MediaOffer(offerOf(attachment, kind)))
-        sending.withLock {
-            messages.insertWithMedia(mine(content, to.peerId, kind, ""), attachment)
-            engine.send(to, content)
+        try {
+            val attachment = AttachmentEntity(
+                id, name, mime, file.length(), withContext(Dispatchers.IO) { file.sha256() }, Crypto.randomBytes(32),
+                file.path, MediaState.OFFERED, 0, durationMs, width, height, waveform
+            )
+            val content = Content(id, System.currentTimeMillis(), Body.MediaOffer(offerOf(attachment, kind)))
+            sending.withLock {
+                messages.insertWithMedia(mine(content, to.peerId, kind, ""), attachment)
+                engine.send(to, content)
+            }
+        } catch (e: Throwable) {
+            // A copy that no message points to could never be deleted again.
+            withContext(NonCancellable) { if (messages.find(id) == null) files.delete(file.path) }
+            throw e
         }
     }
 
@@ -391,7 +449,7 @@ class ChatRepository(private val app: Application, private val db: ChatDatabase,
     }
 
     suspend fun cancelDownload(messageId: String) {
-        transfers.cancel(messageId)
+        stopTransfer(messageId)
         messages.setProgress(messageId, MediaState.OFFERED, 0)
     }
 
@@ -437,7 +495,7 @@ class ChatRepository(private val app: Application, private val db: ChatDatabase,
 
     suspend fun post(area: String, text: String) {
         val me = settings.now
-        val body = text.trim().truncateUtf8(2_000)
+        val body = text.trim().truncateUtf8(PublicPost.MAX_TEXT_BYTES)
         if (body.isEmpty()) return
         val content = content(Body.RoomText(area, me.avatarId, me.name, body))
         room.insert(RoomPostEntity(content.id, area, myId, me.name, me.avatarId, body, content.sentAt, mine = true))
@@ -487,7 +545,12 @@ class ChatRepository(private val app: Application, private val db: ChatDatabase,
         }
     }
 
-    private suspend fun hear(from: String, start: Body.LiveStart) {
+    private val heardStreams = LinkedHashSet<String>()
+
+    private suspend fun hear(from: String, start: Body.LiveStart, sentAt: Long) {
+        // Another phone may have carried this one around for hours, or play back a copy.
+        if (System.currentTimeMillis() - sentAt > 10 * 60_000 || !heardStreams.add(start.streamId)) return
+        if (heardStreams.size > 100) heardStreams.remove(heardStreams.first())
         // Never surprise someone with a stranger's voice: only the open chat or a favourite may speak up.
         val welcome = (visible && openThread == from) || people.find(from)?.isFavorite == true
         if (!welcome || _call.value != null) return
@@ -513,34 +576,44 @@ class ChatRepository(private val app: Application, private val db: ChatDatabase,
     // endregion
 
     /** Removes everything, including the identity: to others this phone becomes a new person. */
-    fun eraseEverything() {
-        runBlocking { withContext(Dispatchers.IO) { engine.clear() } }
+    suspend fun eraseEverything() {
+        identityStore.erase()
+        demo?.stop()
+        engine.clear()
         radio.stop()
         bridge.stop()
         tor.stop()
+        // Nothing may still be writing while the files and settings go.
+        withTimeoutOrNull(5_000) {
+            scope.coroutineContext.job.cancelAndJoin()
+            meshScope.coroutineContext.job.cancelAndJoin()
+        }
         db.close()
         app.deleteDatabase(ChatDatabase.NAME)
         files.deleteAll()
         app.cacheDir.deleteRecursively()
-        identityStore.erase()
-        settings.erase()
         notifier.clearAll()
         for (name in listOf("crash_prefs", "app_update_prefs")) app.getSharedPreferences(name, 0).edit().clear().commit()
+        settings.erase()
     }
 
     private inner class Listener : MeshListener {
         override suspend fun onContent(from: PeerKeys, content: Content): Boolean {
             val id = from.peerId
+            val new = content.body is Body.Text || content.body is Body.MediaOffer
+            if (new && messages.wasRemoved(content.id, id)) return true // Deleted here, or taken back before it arrived.
             ensurePerson(from)
             when (val body = content.body) {
                 is Body.Text -> {
                     val fresh = messages.insert(theirs(content, id, MessageKind.TEXT, body.text)) != -1L
                     if (fresh) announce(id, preview(MessageKind.TEXT, body.text))
                 }
-                is Body.Edit -> if (messages.edit(body.target, id, false, body.text, content.sentAt) == 0) return settled(body.target, content)
+                is Body.Edit -> if (messages.edit(body.target, id, false, body.text, content.sentAt) == 0) return settled(id, body.target, content)
                 is Body.Delete -> {
                     dropMediaFrom(id, body.target)
-                    if (messages.retract(body.target, id, false) == 0) return settled(body.target, content)
+                    if (messages.retract(body.target, id, false) == 0 && messages.find(body.target) == null && messages.removedCount(id) < 5_000) {
+                        messages.remember(RemovedRow(body.target, id, System.currentTimeMillis()))
+                    }
                 }
                 is Body.Read -> messages.markSeenByPeer(id, body.targets.take(Content.MAX_READ_TARGETS))
                 is Body.MediaOffer -> onOffer(id, content, body.media)
@@ -550,12 +623,15 @@ class ChatRepository(private val app: Application, private val db: ChatDatabase,
                 }
                 is Body.MediaDone -> served(id, body.target)?.let { messages.setProgress(it.id, MediaState.READY, it.size) }
                 is Body.MediaGone -> messages.find(body.target)?.takeIf { it.peerId == id && !it.outgoing }?.let {
-                    transfers.cancel(it.id)
+                    stopTransfer(it.id)
                     messages.setProgress(it.id, MediaState.FAILED, 0)
                 }
                 is Body.FastAsk -> served(id, body.target)?.let { scope.launch { hostFast(from, it, body.addresses) } }
-                is Body.FastOffer -> if (transfers.isReceiving(body.target)) scope.launch { fetchFast(id, body) }
-                is Body.LiveStart -> hear(id, body)
+                is Body.FastOffer -> {
+                    val fromSender = messages.find(body.target)?.let { it.peerId == id && !it.outgoing } == true
+                    if (fromSender && transfers.isReceiving(body.target)) scope.launch { fetchFast(id, body) }
+                }
+                is Body.LiveStart -> hear(id, body, content.sentAt)
                 is Body.LiveStop -> if (hearing?.id == body.streamId) scope.launch {
                     delay(400) // Let the last words play out.
                     if (hearing?.id == body.streamId) endIncomingCall()
@@ -566,8 +642,8 @@ class ChatRepository(private val app: Application, private val db: ChatDatabase,
         }
 
         /** An edit can overtake its message. Ask for it again for a while, then let it go. */
-        private suspend fun settled(target: String, content: Content): Boolean =
-            messages.find(target) != null || System.currentTimeMillis() - content.sentAt > 10 * 60_000
+        private suspend fun settled(from: String, target: String, content: Content): Boolean =
+            messages.find(target) != null || messages.wasRemoved(target, from) || System.currentTimeMillis() - content.sentAt > 25 * 3600_000L
 
         private suspend fun dropMediaFrom(peerId: String, target: String) {
             if (messages.find(target)?.let { it.peerId == peerId && !it.outgoing } == true) dropMedia(target)
@@ -591,7 +667,14 @@ class ChatRepository(private val app: Application, private val db: ChatDatabase,
             )
             if (!messages.insertWithMedia(theirs(content, from, kind, ""), attachment)) return
             announce(from, preview(kind, media.name))
-            if (media.size <= settings.now.autoDownloadBytes) download(content.id)
+            if (media.size <= settings.now.autoDownloadBytes && mayLoad(from, media.size) && autoLoads.begin(content.id, from)) download(content.id)
+        }
+
+        /** Strangers don't get to fill this phone. Their files wait for a tap. */
+        private suspend fun mayLoad(from: String, size: Long): Boolean {
+            val person = people.find(from)
+            val trusted = person?.isFavorite == true || person?.isVerified == true || messages.haveWrittenTo(from)
+            return trusted && messages.loadedFrom(from, System.currentTimeMillis() - 24L * 3600 * 1000) + size <= AUTO_PER_DAY
         }
 
         private suspend fun announce(peerId: String, text: String) {
@@ -611,6 +694,7 @@ class ChatRepository(private val app: Application, private val db: ChatDatabase,
             if (known?.publicKey != null) return
             val profile = engine.peers.value[keys.peerId]?.profile ?: Profile("Contact ${keys.peerId.take(4).uppercase()}", 1)
             people.put((known ?: PeerEntity(keys.peerId, profile.name, profile.avatarId)).copy(publicKey = keys.encoded(), lastSeen = System.currentTimeMillis()))
+            if (known == null) people.trimStrangers(MAX_STRANGERS)
         }
 
         override suspend fun onDelivered(contentId: String) {
@@ -623,9 +707,10 @@ class ChatRepository(private val app: Application, private val db: ChatDatabase,
 
         override suspend fun onRoomPost(from: PeerKeys, content: Content) {
             val body = content.body as? Body.RoomText ?: return
-            if (body.room.length > 12 || body.text.isBlank()) return
+            if (body.room.length > 12 || body.text.isBlank() || body.text.toByteArray().size > PublicPost.MAX_TEXT_BYTES) return
             val at = minOf(content.sentAt, System.currentTimeMillis())
             room.insert(RoomPostEntity(content.id, body.room, from.peerId, body.name, body.avatarId, body.text, at, mine = false))
+            room.trim(body.room, 500)
         }
 
         override suspend fun onChunk(from: String, piece: StreamPiece) {
@@ -647,6 +732,7 @@ class ChatRepository(private val app: Application, private val db: ChatDatabase,
                     publicKey = peer.keys.encoded(), lastSeen = System.currentTimeMillis()
                 )
             )
+            if (known == null) people.trimStrangers(MAX_STRANGERS)
             transfers.onReachable(peer.peerId)
             messages.unfinishedFrom(peer.peerId).filterNot { transfers.isReceiving(it.messageId) }.forEach { download(it.messageId) }
         }
@@ -658,7 +744,41 @@ class ChatRepository(private val app: Application, private val db: ChatDatabase,
         override suspend fun offerChunk(to: String, piece: StreamPiece) = engine.offerChunk(to, piece)
         override suspend fun send(to: String, body: Body) { keysOf(to)?.let { engine.send(it, content(body)) } }
         override fun reachable(peerId: String) = peerId in engine.peers.value
-        override suspend fun progress(id: String, state: MediaState, doneBytes: Long) { messages.setProgress(id, state, doneBytes) }
+        override suspend fun progress(id: String, state: MediaState, doneBytes: Long) {
+            messages.setProgress(id, state, doneBytes)
+            if (state != MediaState.TRANSFERRING) loadNext(id)
+        }
+    }
+
+    /** Files that load by themselves: a few at a time from each person, while the others wait their turn. */
+    private class AutoLoads {
+        private val active = HashMap<String, String>()
+        private val queue = LinkedHashMap<String, String>()
+
+        /** True when this one may start right away. */
+        @Synchronized fun begin(id: String, peerId: String): Boolean {
+            if (active.values.count { it == peerId } < 3) {
+                active[id] = peerId
+                return true
+            }
+            if (queue.size < 200) queue[id] = peerId
+            return false
+        }
+
+        /** The file to start next, if any. */
+        @Synchronized fun ended(id: String): String? {
+            queue.remove(id)
+            val peerId = active.remove(id) ?: return null
+            val next = queue.entries.firstOrNull { it.value == peerId }?.key ?: return null
+            queue.remove(next)
+            active[next] = peerId
+            return next
+        }
+
+        @Synchronized fun clear() {
+            active.clear()
+            queue.clear()
+        }
     }
 
     private inner class Courier : CourierStore {
@@ -673,6 +793,9 @@ class ChatRepository(private val app: Application, private val db: ChatDatabase,
     companion object {
         const val LEGACY = "legacy-"
         private const val FAST_FROM = 1_000_000L
+        private const val AUTO_PER_DAY = 300L * 1024 * 1024
+        private const val MAX_STRANGERS = 500
+        private const val OFFER_EVERY_MS = 4 * 3600_000L
         private const val CODE_PREFIX = "bchat:v2:"
         private const val CODE_FLAGS = android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
         private val GEO = Regex("^geo:(-?\\d{1,3}\\.\\d+),(-?\\d{1,3}\\.\\d+)$")

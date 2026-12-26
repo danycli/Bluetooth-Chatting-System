@@ -34,6 +34,20 @@ interface CourierStore {
     suspend fun remove(keys: List<String>)
 }
 
+/** Allows a burst, then a steady trickle. */
+class Budget(private val perSecond: Double, private val burst: Int) {
+    private var tokens = burst.toDouble()
+    private var last = 0L
+
+    fun take(now: Long): Boolean {
+        if (last != 0L) tokens = minOf(burst.toDouble(), tokens + (now - last) * perSecond / 1000.0)
+        last = now
+        if (tokens < 1) return false
+        tokens -= 1
+        return true
+    }
+}
+
 interface MeshListener {
     /** A private message arrived. Return true once it is safely stored: only then is it confirmed to the sender. */
     suspend fun onContent(from: PeerKeys, content: Content): Boolean
@@ -76,7 +90,8 @@ data class MeshConfig(
     val maxCarriedPayload: Int = 20 * 1024,
     val roomHistoryMs: Long = 30 * 60_000,
     val roomHistorySize: Int = 40,
-    val relayJitterMs: Long = 40
+    val relayJitterMs: Long = 40,
+    val maxNodes: Int = 500
 )
 
 /**
@@ -140,7 +155,9 @@ class MeshEngine(
         var answersPings = false
         var closed = false
         var job: Job? = null
-        val broadcastBudget = Budget(perSecond = 20, burst = 80)
+        val broadcastBudget = Budget(perSecond = 20.0, burst = 80)
+        /** How many people we have not heard of before this link may introduce. */
+        val newcomers = Budget(perSecond = 0.5, burst = 100)
         val ready: Boolean get() = peer != null && !closed
 
         fun enqueue(packet: Packet, onSent: (() -> Unit)? = null): Boolean {
@@ -168,7 +185,10 @@ class MeshEngine(
     }
 
     private class Node(var keys: PeerKeys, var profile: Profile) {
+        /** By their clock, to tell a newer announcement from an older one. */
         var announcedAt = 0L
+        /** By ours, to forget them in time. */
+        var heardAt = 0L
         var announcement: Packet? = null
         val routes = HashMap<String, Route>()
         var wasReachable = false
@@ -261,6 +281,11 @@ class MeshEngine(
         waiting[contentId]?.let { it.sprayedTo.clear(); it.bridged = false; attempt(it) }
     }
 
+    /** Hands our undelivered mail to the bridge once more: a relay may have lost it, or was off the first time. */
+    suspend fun offerAgain() = confined {
+        waiting.values.filter { it.entry.own }.forEach { it.bridged = false; attempt(it) }
+    }
+
     suspend fun isWaiting(contentId: String): Boolean = confined { contentId in waiting }
 
     suspend fun postToRoom(content: Content): Packet = confined {
@@ -291,6 +316,9 @@ class MeshEngine(
 
     /** People who exist only on this phone. Nothing addressed to them is handed to anyone else. */
     @Volatile var localPeers: Set<String> = emptySet()
+
+    /** People who matter here. When too many strangers are around, these are not the ones to be forgotten. */
+    @Volatile var known: Set<String> = emptySet()
 
     /** Newcomers are told what was said recently. Call this when that should not be passed on. */
     suspend fun forgetRoom() = confined { roomHistory.clear() }
@@ -442,8 +470,10 @@ class MeshEngine(
             if (loser === state) return
         }
 
+        makeRoomFor(keys.peerId)
         val node = nodes.getOrPut(keys.peerId) { Node(keys, theirProfile) }
         node.profile = theirProfile
+        node.heardAt = ticks()
         state.enqueue(newAnnouncement())
         state.raw.addLast(byteArrayOf(FRAME_PING))
         // Tell the newcomer who else is around and what was said recently, so it does not wait for the next round.
@@ -474,11 +504,11 @@ class MeshEngine(
         }
         when (packet.type) {
             PacketType.ANNOUNCE -> {
-                if (from?.broadcastBudget?.take(ticks()) == false) return
+                if (from?.broadcastBudget?.take(ticks()) == false || packet.payload.size > Announcement.MAX_PAYLOAD) return
                 onAnnounce(packet, from)
             }
             PacketType.PUBLIC -> {
-                if (from?.broadcastBudget?.take(ticks()) == false) return
+                if (from?.broadcastBudget?.take(ticks()) == false || packet.payload.size > PublicPost.MAX_PAYLOAD) return
                 val (author, content) = PublicPost.open(packet)
                 if (content.body !is Body.RoomText) return
                 remember(packet)
@@ -498,7 +528,11 @@ class MeshEngine(
 
     private suspend fun onAnnounce(packet: Packet, from: LinkState?) {
         if (from == null) return // Being online somewhere is not being nearby.
+        val direct = from.peer?.peerId == packet.src
+        val stranger = !direct && packet.src !in nodes && packet.src !in known
+        if (stranger && !from.newcomers.take(ticks())) return
         val news = Announcement.open(packet)
+        if (!makeRoomFor(packet.src) && !direct) return
         val node = nodes.getOrPut(packet.src) { Node(news.keys, news.profile) }
         // An old recording must not bring back someone who is gone or undo a new name.
         // Straight from its owner it is always current, even if their clock was set back.
@@ -511,7 +545,17 @@ class MeshEngine(
         relayToAll(packet, from)
     }
 
+    /** False when everyone we remember matters more than one more stranger. */
+    private fun makeRoomFor(peerId: String): Boolean {
+        if (peerId in nodes || nodes.size < config.maxNodes) return true
+        val linked = links.values.mapNotNullTo(HashSet()) { it.peer?.peerId }
+        val oldest = nodes.entries.filter { it.key !in known && it.key !in linked }.minByOrNull { it.value.heardAt } ?: return false
+        nodes.remove(oldest.key)
+        return true
+    }
+
     private fun noteRoute(node: Node, packet: Packet, from: LinkState) {
+        node.heardAt = ticks()
         val hops = Packet.MAX_TTL - packet.ttl + 1
         node.routes[from.link.id] = Route(hops.coerceAtLeast(1), ticks())
     }
@@ -686,7 +730,7 @@ class MeshEngine(
         }
         nodes.values.removeAll { node ->
             node.routes.values.removeAll { now - it.heard > config.peerExpiresMs }
-            wall - node.announcedAt > 24 * 3600_000L && nextLink(node.keys.peerId) == null
+            now - node.heardAt > 24 * 3600_000L && nextLink(node.keys.peerId) == null
         }
         waiting.values.toList().forEach { attempt(it) }
         publish()
@@ -760,19 +804,6 @@ class MeshEngine(
         }
 
         private companion object { const val MAX = 6000 }
-    }
-
-    private class Budget(private val perSecond: Int, private val burst: Int) {
-        private var tokens = burst.toDouble()
-        private var last = 0L
-
-        fun take(now: Long): Boolean {
-            if (last != 0L) tokens = minOf(burst.toDouble(), tokens + (now - last) * perSecond / 1000.0)
-            last = now
-            if (tokens < 1) return false
-            tokens -= 1
-            return true
-        }
     }
 
     private companion object {

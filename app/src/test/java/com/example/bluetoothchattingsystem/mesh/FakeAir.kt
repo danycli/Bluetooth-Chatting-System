@@ -82,6 +82,13 @@ class FakeAir(private val test: TestScope, private val scope: CoroutineScope, pr
         override suspend fun onPeerSeen(peer: MeshPeer) { seenPeers += peer }
         override fun onNoRoute(packet: Packet) { unroutable += packet }
 
+        /** Sends a packet to every neighbour as if it were passing through, whatever is in it. */
+        fun flood(packet: Packet) {
+            val method = MeshEngine::class.java.getDeclaredMethod("flood", Packet::class.java, Class.forName(MeshEngine::class.java.name + "\$LinkState"))
+            method.isAccessible = true
+            method.invoke(engine, packet, null)
+        }
+
         suspend fun text(to: Node, text: String): String {
             val content = Content.new(Body.Text(text), test.currentTime)
             engine.send(to.identity.keys, content)

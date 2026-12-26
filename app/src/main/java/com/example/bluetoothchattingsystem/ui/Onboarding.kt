@@ -49,7 +49,6 @@ import androidx.compose.ui.unit.dp
 import com.example.bluetoothchattingsystem.BChatApplication
 import com.example.bluetoothchattingsystem.ChatService
 import com.example.bluetoothchattingsystem.R
-import com.example.bluetoothchattingsystem.ble.BlePermissions
 import com.example.bluetoothchattingsystem.data.ChatRepository
 
 @Composable
@@ -66,7 +65,7 @@ fun Onboarding(repository: ChatRepository) {
         repository.radio.refresh()
         ChatService.sync(app)
     }
-    val allow = rememberPermission(BlePermissions.required + notificationPermission) { finish() }
+    val allow = rememberPermission(startPermissions) { finish() }
 
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
         AnimatedContent(step, Modifier.widthIn(max = 480.dp), label = "step") { at ->

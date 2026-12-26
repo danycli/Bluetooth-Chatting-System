@@ -7,10 +7,12 @@ import com.example.bluetoothchattingsystem.data.local.AttachmentEntity
 import com.example.bluetoothchattingsystem.data.local.ChatDatabase
 import com.example.bluetoothchattingsystem.data.local.CourierRow
 import com.example.bluetoothchattingsystem.data.local.MediaState
+import com.example.bluetoothchattingsystem.data.local.MessageDao
 import com.example.bluetoothchattingsystem.data.local.MessageEntity
 import com.example.bluetoothchattingsystem.data.local.MessageKind
 import com.example.bluetoothchattingsystem.data.local.MessageStatus
 import com.example.bluetoothchattingsystem.data.local.PeerEntity
+import com.example.bluetoothchattingsystem.data.local.RemovedRow
 import com.example.bluetoothchattingsystem.data.local.RoomPostEntity
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -57,7 +59,7 @@ class DatabaseTest {
             old(context.getDatabasePath("old.db").apply { parentFile!!.mkdirs() }, version)
             // Opening compares every table with what the new version expects and fails on any difference.
             val db = Room.databaseBuilder(context, ChatDatabase::class.java, "old.db")
-                .addMigrations(ChatDatabase.MIGRATION_8_9, ChatDatabase.MIGRATION_9_10, ChatDatabase.MIGRATION_10_11).build()
+                .addMigrations(ChatDatabase.MIGRATION_8_9, ChatDatabase.MIGRATION_9_10, ChatDatabase.MIGRATION_10_11, ChatDatabase.MIGRATION_11_12).build()
             val chats = db.messageDao().chats().first()
             assertEquals(listOf("Omar", "Zara"), chats.map { it.peer.name })
             assertEquals(listOf(1, 1), chats.map { it.unread })
@@ -158,6 +160,70 @@ class DatabaseTest {
         db.messageDao().insert(message("1", "chat", 1))
         people.forgetStrangers(100)
         assertEquals(setOf("fav", "chat"), people.all().first().map { it.peerId }.toSet())
+        db.close()
+    }
+
+    @Test fun `an earlier 2_0 build keeps its chats`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.app.Application>()
+        context.deleteDatabase("eleven.db")
+        val file = context.getDatabasePath("eleven.db").apply { parentFile!!.mkdirs() }
+        SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
+            val schema = JSONObject(File("schemas/${ChatDatabase::class.java.name}/11.json").readText()).getJSONObject("database")
+            val tables = schema.getJSONArray("entities")
+            for (i in 0 until tables.length()) {
+                val table = tables.getJSONObject(i)
+                val name = table.getString("tableName")
+                db.execSQL(table.getString("createSql").replace("\${TABLE_NAME}", name))
+                val indices = table.optJSONArray("indices") ?: continue
+                for (j in 0 until indices.length()) db.execSQL(indices.getJSONObject(j).getString("createSql").replace("\${TABLE_NAME}", name))
+            }
+            val setup = schema.getJSONArray("setupQueries")
+            for (i in 0 until setup.length()) db.execSQL(setup.getString(i))
+            db.execSQL("INSERT INTO messages VALUES ('m', 'p', 0, 'TEXT', 'still here', 1, 1, 'RECEIVED', 0, 0, 0)")
+            db.version = 11
+        }
+        val db = Room.databaseBuilder(context, ChatDatabase::class.java, "eleven.db").addMigrations(ChatDatabase.MIGRATION_11_12).build()
+        assertEquals("still here", db.messageDao().find("m")!!.body)
+        assertFalse(db.messageDao().wasRemoved("m", "p"))
+        db.close()
+    }
+
+    @Test fun `removed messages are remembered for a while`() = runBlocking {
+        val db = memory()
+        val messages = db.messageDao()
+        val now = MessageDao.REMEMBER_MS * 3
+        for ((i, peer) in listOf("a", "a", "a", "b", "b").withIndex()) messages.insert(message("$i", peer, now))
+        messages.insert(message("mine", "a", now, outgoing = true)); messages.insert(message("ancient", "a", 5))
+        messages.removeForGood("0", now)
+        assertNull(messages.find("0"))
+        assertTrue(messages.wasRemoved("0", "a"))
+        assertFalse("another person may use the same id", messages.wasRemoved("0", "b"))
+        messages.removeThreadForGood("a", now)
+        assertEquals(listOf(true, true, false, false, false), listOf("1", "2", "3", "mine", "ancient").map { messages.wasRemoved(it, if (it == "3") "b" else "a") })
+        messages.removeAllForGood(now)
+        assertTrue(messages.wasRemoved("3", "b") && messages.wasRemoved("4", "b"))
+        messages.remember(RemovedRow("never seen", "b", now + 5))
+        assertEquals(5, messages.forgetRemoved(now + 1))
+        assertEquals(1, messages.removedCount("b"))
+        db.close()
+    }
+
+    @Test fun `crowds are trimmed, chosen people are not`() = runBlocking {
+        val db = memory()
+        val people = db.peerDao()
+        for (i in 1..20) people.put(PeerEntity("s$i", "x", 1, lastSeen = i + 100L))
+        people.put(PeerEntity("fav", "x", 1, lastSeen = 1, isFavorite = true))
+        people.put(PeerEntity("friend", "x", 1, lastSeen = 1)); people.put(PeerEntity("wrote", "x", 1, lastSeen = 1))
+        db.messageDao().insert(message("1", "friend", 1, outgoing = true)); db.messageDao().insert(message("2", "wrote", 1))
+        assertEquals(15, people.trimStrangers(5))
+        assertEquals(setOf("s16", "s17", "s18", "s19", "s20", "fav", "friend", "wrote"), people.all().first().map { it.peerId }.toSet())
+        assertEquals(setOf("fav", "friend"), people.chosen().first().toSet())
+        assertTrue(db.messageDao().haveWrittenTo("friend"))
+        assertFalse(db.messageDao().haveWrittenTo("wrote"))
+        for (i in 1..9) db.roomDao().insert(RoomPostEntity("p$i", if (i > 6) "far" else "", "a", "A", 1, "hi", i.toLong(), false))
+        db.roomDao().trim("", 2)
+        assertEquals(listOf("p6", "p5"), db.roomDao().posts("").first().map { it.id })
+        assertEquals(3, db.roomDao().posts("far").first().size)
         db.close()
     }
 }

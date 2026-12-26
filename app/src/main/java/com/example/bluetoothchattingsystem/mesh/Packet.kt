@@ -76,6 +76,8 @@ fun String.cleanName(): String =
 class Announcement(val keys: PeerKeys, val profile: Profile, val sentAt: Long) {
     companion object {
         private val CONTEXT = "bchat-announce-2".toByteArray()
+        /** Keys, a time and a short name. Anything bigger is not one of ours. */
+        const val MAX_PAYLOAD = 300
 
         fun create(identity: Identity, profile: Profile, sentAt: Long): Packet {
             val body = WireWriter().raw(identity.keys.encoded()).i64(sentAt).also { profile.write(it) }.toByteArray()
@@ -102,6 +104,8 @@ class Announcement(val keys: PeerKeys, val profile: Profile, val sentAt: Long) {
 /** Signed, readable by everyone in the mesh. */
 object PublicPost {
     private val CONTEXT = "bchat-public-2".toByteArray()
+    const val MAX_TEXT_BYTES = 2_000
+    const val MAX_PAYLOAD = 2_400
 
     fun create(identity: Identity, content: Content): Packet {
         val body = identity.keys.encoded() + content.encode()

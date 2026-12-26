@@ -27,7 +27,7 @@ class ChatService : Service() {
     override fun onCreate() {
         super.onCreate()
         val repository = (application as BChatApplication).repository
-        if (!show("Looking for people nearby")) return stopSelf()
+        if (!show(text)) return stopSelf()
         scope.launch {
             combine(repository.radio.state, repository.peers) { radio, peers ->
                 when {
@@ -41,8 +41,16 @@ class ChatService : Service() {
         }
     }
 
+    private var text = "Looking for people nearby"
+
     private fun show(text: String): Boolean = try {
-        val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
+        this.text = text
+        val type = when {
+            Build.VERSION.SDK_INT < 29 -> 0
+            // Here looking for Bluetooth devices counts as using the location, and needs saying so to go on with the screen off.
+            Build.VERSION.SDK_INT <= 30 -> ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            else -> ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        }
         ServiceCompat.startForeground(this, Notifier.SERVICE_ID, (application as BChatApplication).repository.notifier.service(text), type)
         true
     } catch (e: Exception) {
@@ -51,7 +59,11 @@ class ChatService : Service() {
         false
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        show(text)
+        return START_STICKY
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
@@ -60,7 +72,7 @@ class ChatService : Service() {
     }
 
     companion object {
-        /** Starts or stops the service to match the settings. Call while the app is on screen. */
+        /** Starts or stops the service to match the settings. Call while the app is on screen, or when the phone has started. */
         fun sync(app: BChatApplication) {
             val s = app.settings.now
             val intent = Intent(app, ChatService::class.java)

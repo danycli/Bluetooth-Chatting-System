@@ -11,6 +11,7 @@ import java.io.DataOutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
@@ -76,8 +77,9 @@ object FastStream {
     suspend fun fetch(address: String, port: Int, token: ByteArray, start: Int, connectMs: Int, onPiece: suspend (StreamPiece) -> Unit): Boolean =
         withContext(Dispatchers.IO) {
             try {
+                val target = parse(address) ?: return@withContext false
                 Socket().use { socket ->
-                    socket.connect(InetSocketAddress(address, port), connectMs)
+                    socket.connect(InetSocketAddress(target, port), connectMs)
                     socket.soTimeout = 10_000
                     val out = DataOutputStream(socket.getOutputStream())
                     out.write(token)
@@ -109,7 +111,18 @@ object FastStream {
             .take(4)
     }.getOrDefault(emptyList())
 
+    /** Reads four plain numbers. Anything else could make Android look a name up on the internet. */
+    private fun parse(address: String): InetAddress? {
+        val parts = address.split('.')
+        if (parts.size != 4) return null
+        val bytes = parts.map { part ->
+            if (part.length !in 1..3 || part.any { it !in '0'..'9' } || part.length > 1 && part[0] == '0') return null
+            part.toInt().also { if (it > 255) return null }.toByte()
+        }
+        return InetAddress.getByAddress(bytes.toByteArray())
+    }
+
     /** Only addresses on a network we share: never call a stranger's idea of an internet address. */
     fun shared(mine: List<String>, theirs: List<String>): List<String> =
-        theirs.filter { t -> t.count { it == '.' } == 3 && mine.any { it != t && it.substringBeforeLast('.') == t.substringBeforeLast('.') } }
+        theirs.filter { t -> parse(t)?.isSiteLocalAddress == true && mine.any { it != t && it.substringBeforeLast('.') == t.substringBeforeLast('.') } }
 }

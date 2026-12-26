@@ -1,6 +1,10 @@
 package com.example.bluetoothchattingsystem.bridge
 
+import com.example.bluetoothchattingsystem.mesh.Body
+import com.example.bluetoothchattingsystem.mesh.Budget
 import com.example.bluetoothchattingsystem.mesh.Packet
+import com.example.bluetoothchattingsystem.mesh.PacketType
+import com.example.bluetoothchattingsystem.mesh.PublicPost
 import com.example.bluetoothchattingsystem.mesh.toHex
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -22,8 +26,8 @@ import java.util.concurrent.LinkedBlockingDeque
 enum class BridgeState { OFF, CONNECTING, ONLINE }
 
 /**
- * Carries packets over the internet when no phone nearby can. The server only ever sees sealed
- * packets and hashed mailbox names. Mail waits in the recipient's mailbox until they collect it.
+ * Carries packets over the internet when no phone nearby can. The server sees sealed mail and hashed
+ * mailbox names, never who wrote it. Mail waits in the recipient's mailbox until they collect it.
  */
 class MqttBridge(
     private val myId: String,
@@ -37,7 +41,8 @@ class MqttBridge(
     val state: StateFlow<BridgeState> = _state.asStateFlow()
 
     private val inbox = "$ROOT/in/${mailbox(myId)}/"
-    private val outbox = LinkedBlockingDeque<Pair<String, MqttMessage>>(200)
+    private val outbox = LinkedBlockingDeque<Pair<String, MqttMessage>>(600)
+    private val postBudget = Budget(perSecond = 2.0, burst = 60)
     private var job: Job? = null
 
     @Volatile private var client: MqttClient? = null
@@ -95,18 +100,18 @@ class MqttBridge(
     }
 
     fun mail(packet: Packet) {
-        if (job == null) return
+        if (job == null || packet.type != PacketType.SEALED) return
         val key = MessageDigest.getInstance("SHA-256").digest(packet.payload).copyOf(8).toHex()
-        put("$ROOT/in/${mailbox(packet.dst)}/$key", packet.copy(carry = false), keep = true)
+        put("$ROOT/in/${mailbox(packet.dst)}/$key", byteArrayOf(MAIL_VERSION) + packet.payload, keep = true)
     }
 
     fun postToArea(geohash: String, packet: Packet) {
         if (job == null) return
-        put("$ROOT/area/$geohash", packet, keep = false)
+        put("$ROOT/area/$geohash", packet.encode(), keep = false)
     }
 
-    private fun put(topic: String, packet: Packet, keep: Boolean) {
-        val message = MqttMessage(packet.encode()).apply { qos = 1; isRetained = keep }
+    private fun put(topic: String, payload: ByteArray, keep: Boolean) {
+        val message = MqttMessage(payload).apply { qos = 1; isRetained = keep }
         while (!outbox.offerLast(topic to message)) outbox.pollFirst()
         scope.launch { drain() }
     }
@@ -135,15 +140,16 @@ class MqttBridge(
             }
 
             override fun messageArrived(topic: String, message: MqttMessage) {
-                if (message.payload.isEmpty() || message.payload.size > Packet.MAX_PAYLOAD + 64) return
+                val bytes = message.payload
+                if (bytes.isEmpty()) return // A slot we emptied ourselves.
+                val mail = topic.startsWith(inbox)
+                // Collected, or not worth keeping: either way it must not come back at every start.
+                if (mail) outbox.offerLast(topic to MqttMessage(ByteArray(0)).apply { qos = 1; isRetained = true })
                 try {
-                    onPacket(Packet.decode(message.payload))
+                    val packet = if (mail) openMail(bytes) else openPost(topic, bytes)
+                    if (packet != null) onPacket(packet)
                 } catch (e: Exception) {
                     log("ignored a bad packet from the bridge")
-                }
-                // Collected: empty the mailbox slot.
-                if (topic.startsWith(inbox) && message.isRetained) {
-                    outbox.offerLast(topic to MqttMessage(ByteArray(0)).apply { qos = 1; isRetained = true })
                 }
             }
 
@@ -157,6 +163,22 @@ class MqttBridge(
         })
         c.subscribe("$inbox+", 1)
         if (area.isNotEmpty()) c.subscribe("$ROOT/area/$area", 1)
+    }
+
+    private fun openMail(bytes: ByteArray): Packet? {
+        if (bytes[0] != MAIL_VERSION || bytes.size > Packet.MAX_PAYLOAD + 1) return null
+        // Who wrote it is inside the sealed part, so the envelope names nobody.
+        return Packet(PacketType.SEALED, Packet.newId(), Packet.EVERYONE, myId, bytes.copyOfRange(1, bytes.size))
+    }
+
+    /** Anyone on the internet can write here, so only signed posts for this very area pass, and not too many. */
+    private fun openPost(topic: String, bytes: ByteArray): Packet? {
+        val here = area
+        if (here.isEmpty() || topic != "$ROOT/area/$here" || bytes.size > PublicPost.MAX_PAYLOAD + 64) return null
+        if (!postBudget.take(System.nanoTime() / 1_000_000)) return null
+        val packet = Packet.decode(bytes)
+        if (packet.type != PacketType.PUBLIC) return null
+        return packet.takeIf { (PublicPost.open(it).second.body as? Body.RoomText)?.room == here }
     }
 
     private fun closeClient() {
@@ -173,8 +195,9 @@ class MqttBridge(
         const val ROOT = "bchat2"
         const val HOST = "broker.hivemq.com"
         const val TLS_PORT = 8883
+        private const val MAIL_VERSION: Byte = 3
 
-        /** The server learns that a mailbox exists, not whose it is. */
+        /** The server learns that a mailbox exists. Only someone who already knows the id can tell whose it is. */
         fun mailbox(peerId: String): String =
             MessageDigest.getInstance("SHA-256").digest("bchat-mailbox:$peerId".toByteArray()).copyOf(16).toHex()
     }

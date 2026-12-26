@@ -75,7 +75,7 @@ class BleTransport(
     val nearby: StateFlow<Map<String, NearbyDevice>> = _nearby.asStateFlow()
 
     private var wanted = false
-    private var foreground = true
+    private var foreground = false
     private var server: BluetoothGattServer? = null
     private var outbox: BluetoothGattCharacteristic? = null
     private var advertising: AdvertiseCallback? = null
@@ -147,10 +147,7 @@ class BleTransport(
         handler.post {
             if (foreground == value) return@post
             foreground = value
-            if (scanning != null) {
-                stopScanning()
-                startScanning()
-            }
+            if (scanning != null) restartScanning()
             if (advertising != null) {
                 stopAdvertising()
                 startAdvertising()
@@ -184,6 +181,7 @@ class BleTransport(
         stopAdvertising()
         dialing?.finish()
         stopScanning()
+        handler.removeCallbacks(scanLater)
         dials.values.toList().forEach { it.finish() }
         served.values.toList().forEach { it.finish() }
         serverMtu.clear()
@@ -210,8 +208,7 @@ class BleTransport(
             if (_state.value == RadioState.ON) {
                 if (scanning != null && now - scanStartedAt > SCAN_RESTART_MS) {
                     // Android quietly weakens a scan that runs for half an hour.
-                    stopScanning()
-                    startScanning()
+                    restartScanning()
                 }
                 if (heard.values.removeAll { now - it.lastSeen > LOST_MS }) _nearby.value = HashMap(heard)
                 dialNext(now)
@@ -254,7 +251,31 @@ class BleTransport(
         guarded { adapter?.bluetoothLeAdvertiser?.stopAdvertising(callback) }
     }
 
+    /** Android ignores an app that starts more than five scans in half a minute, without telling it. */
+    private fun scansLately(): Int {
+        val now = SystemClock.elapsedRealtime()
+        while (scanStarts.isNotEmpty() && now - scanStarts.first() > 31_000) scanStarts.removeFirst()
+        return scanStarts.size
+    }
+
+    private val scanLater = Runnable { if (wanted && _state.value == RadioState.ON && dialing == null) restartScanning() }
+
+    /** True when the start had to be put off. A scan that is running meanwhile goes on as it was. */
+    private fun putOff(): Boolean {
+        if (scansLately() < 5) return false
+        handler.removeCallbacks(scanLater)
+        handler.postDelayed(scanLater, scanStarts.first() + 31_100 - SystemClock.elapsedRealtime())
+        return true
+    }
+
+    private fun restartScanning() {
+        if (putOff()) return
+        stopScanning()
+        startScanning()
+    }
+
     private fun startScanning() {
+        if (putOff()) return
         val scanner = adapter?.bluetoothLeScanner ?: return
         val filter = ScanFilter.Builder().setServiceUuid(ParcelUuid(SERVICE)).build()
         val settings = ScanSettings.Builder()
@@ -293,13 +314,11 @@ class BleTransport(
     }
 
     /**
-     * Scanning and dialing share one radio, and calls made during a scan often fail. Android ignores an
-     * app that starts more than five scans in half a minute, so after a few pauses the scan keeps running.
+     * Scanning and dialing share one radio, and calls made during a scan often fail. Starts are limited,
+     * so after a few pauses the scan keeps running.
      */
     private fun pauseScanning() {
-        val now = SystemClock.elapsedRealtime()
-        while (scanStarts.isNotEmpty() && now - scanStarts.first() > 31_000) scanStarts.removeFirst()
-        if (scanStarts.size < 4) stopScanning()
+        if (scansLately() < 4) stopScanning()
     }
 
     private fun dialEnded(dial: Dial) {

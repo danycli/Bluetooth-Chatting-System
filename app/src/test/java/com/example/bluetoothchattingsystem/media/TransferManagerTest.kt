@@ -177,4 +177,20 @@ class TransferManagerTest {
         p.pass(1_000)
         assertTrue(MediaState.FAILED in p.states)
     }
+
+    @Test fun `after half a day alone it stops and can be started again where it was`() = runTest {
+        val p = Pair(this, 400_000).apply { newReceiver(); fetch() }
+        p.pass(400)
+        p.up = false
+        p.pass(TransferManager.GIVE_UP_MS + 3_600_000)
+        assertEquals(MediaState.OFFERED, p.states.last())
+        assertFalse(p.receiver.isReceiving(p.id))
+        val before = p.sent
+        assertTrue(p.saved > 0)
+        p.up = true
+        p.fetch(p.saved)
+        p.pass(20_000)
+        assertArrayEquals(p.content, p.target.readBytes())
+        assertTrue("only the rest is sent again", p.sent - before < 400_000 / MediaInfo.CHUNK)
+    }
 }

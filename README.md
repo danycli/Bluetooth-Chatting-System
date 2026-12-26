@@ -44,7 +44,12 @@ Phones running B-Chat find each other by themselves, connect without pairing, an
 
 ## 🚀 Try it in two minutes
 
-You need [Android Studio](https://developer.android.com/studio) and a phone with Android 7.0 or newer.
+**Download:** get the APK of version 2.0 or newer from [Releases](https://github.com/danycli/Bluetooth-Chatting-System/releases) and open it on a phone with Android 7.0 or newer.
+
+> [!IMPORTANT]
+> Version 1.0 is the original hackathon app. It can't talk to 2.0 or update to it: uninstall it first, which deletes its chats.
+
+**Or build it yourself** with [Android Studio](https://developer.android.com/studio):
 
 ```bash
 git clone https://github.com/danycli/Bluetooth-Chatting-System.git
@@ -54,11 +59,10 @@ cd Bluetooth-Chatting-System
 
 On Windows, use `.\gradlew installDebug`.
 
+Then:
+
 - **One phone:** open **You**, turn on **Practice mode**, and write to Zara or Omar.
 - **Two phones:** install it on both, turn on Bluetooth, and open **Nearby**.
-
-> [!NOTE]
-> The v1.0 download under Releases is the original hackathon version. It can't talk to the app described here, so build from source until the next release.
 
 ## 🧭 How it works
 

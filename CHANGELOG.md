@@ -1,8 +1,8 @@
 # Changelog
 
-Newest first. Iterations 1 to 32 describe the original hackathon version, which iteration 33 replaced.
+Newest first. Iterations 1 to 32 describe the original hackathon version (1.0), which 2.0 replaced.
 
-## Iteration 33
+## 2.0
 *   **New protocol**: working end-to-end encryption, stable identities, multi-hop routing, and store-and-forward that survives a restart. Not compatible with earlier versions.
 *   **Rewritten Bluetooth layer**: every phone advertises, scans, serves and connects at the same time, with flow control in place of fixed delays.
 *   **Dead connections are noticed**: phones ask each other "are you there?" and reconnect when an app was closed or restarted.
@@ -10,7 +10,10 @@ Newest first. Iterations 1 to 32 describe the original hackathon version, which 
 *   **Redesigned interface** with light and dark themes.
 *   **Polished logo**: the same design redrawn with rounded ends, even spacing and a ring that weaves through both bubbles.
 *   **New notifications**: their own three-note sound and vibration, the sender's coloured picture, and buttons to reply or mark as read.
-*   **Existing chats are kept**: the database is upgraded from versions 8, 9 and 10.
+*   **Updating from 1.0 is not possible**: that version was signed with a key that is gone, so Android asks you to uninstall it first, which deletes its chats. People who built the app themselves with their own key keep theirs: the database is upgraded from versions 8, 9 and 10.
+*   **The relay learns less**: mail no longer says who wrote it or who it is for, and what was sent while the relay was off or busy is offered again.
+*   **Harder to misuse**: limits on crowds of made-up people, on posts and on downloads that start by themselves; deleted messages don't come back when a late copy arrives.
+*   **Stays reachable** after the phone restarts or the app is updated, if you chose to.
 *   **Tests** for the protocol, transfers, storage upgrades, the relay and practice mode on a phone.
 *   **Messages no longer turn invisible** when new ones arrive while the keyboard is open, fixed by a newer version of Compose.
 *   **Faster reconnecting**: an address that has disappeared is no longer dialled again.

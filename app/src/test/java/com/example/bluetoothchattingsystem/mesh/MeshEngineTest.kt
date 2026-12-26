@@ -282,4 +282,44 @@ class MeshEngineTest {
         a.text(b, "still fine"); pass(60_000)
         assertEquals(listOf("still fine"), b.texts)
     }
+
+    @Test
+    fun `undelivered mail is offered to the bridge again on request`() = mesh { air ->
+        val a = air.Node("a"); val b = air.Node("b")
+        a.text(b, "lost by the relay"); pass(60_000)
+        assertEquals(1, a.unroutable.size)
+        a.engine.offerAgain(); pass(1_000)
+        assertEquals(2, a.unroutable.size)
+        b.engine.inject(a.unroutable[1]); pass(1_000)
+        assertEquals(listOf("lost by the relay"), b.texts)
+    }
+
+    @Test
+    fun `a crowd of made-up people cannot push out the real ones`() = mesh { air ->
+        val config = MeshConfig(maxNodes = 40)
+        val a = air.Node("a", config = config); val friend = air.Node("friend"); val liar = air.Node("liar")
+        air.connect(a, liar); air.connect(liar, friend); pass(3_000)
+        a.engine.known = setOf(friend.identity.peerId)
+        assertTrue(friend.identity.peerId in a.engine.peers.value)
+        repeat(200) { i ->
+            val fake = Announcement.create(Identity.generate(), Profile("fake$i", 1), 0)
+            liar.engine.inject(fake) // Ignored: being online is not being nearby.
+            liar.flood(fake); pass(100)
+        }
+        pass(5_000)
+        val people = a.engine.peers.value
+        assertTrue("${people.size} remembered", people.size in 3..40)
+        assertTrue(friend.identity.peerId in people && liar.identity.peerId in people)
+    }
+
+    @Test
+    fun `an oversized announcement is refused`() = mesh { air ->
+        val a = air.Node("a"); val liar = air.Node("liar")
+        air.connect(a, liar); pass(3_000)
+        val who = Identity.generate()
+        val body = WireWriter().raw(who.keys.encoded()).i64(0).also { Profile("big", 1).write(it) }.raw(ByteArray(5_000)).toByteArray()
+        val signed = who.sign("bchat-announce-2".toByteArray() + body) + body
+        liar.flood(Packet(PacketType.ANNOUNCE, Packet.newId(), who.peerId, Packet.EVERYONE, signed)); pass(2_000)
+        assertFalse(who.peerId in a.engine.peers.value)
+    }
 }

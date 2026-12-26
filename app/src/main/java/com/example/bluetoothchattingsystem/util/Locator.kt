@@ -17,7 +17,7 @@ object Locator {
     fun allowed(context: Context) =
         context.has(Manifest.permission.ACCESS_COARSE_LOCATION) || context.has(Manifest.permission.ACCESS_FINE_LOCATION)
 
-    /** Works without internet when GPS can see the sky. Null when nothing answers in time. */
+    /** Works without internet when GPS can see the sky. Null rather than an old position when nothing answers in time. */
     @SuppressLint("MissingPermission")
     suspend fun current(context: Context): Location? {
         if (!allowed(context)) return null
@@ -27,7 +27,7 @@ object Locator {
         if (recent != null && System.currentTimeMillis() - recent.time < 5 * 60_000) return recent
         for (provider in listOf(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER)) {
             if (provider !in providers) continue
-            val fix = withTimeoutOrNull(12_000) {
+            val fix = withTimeoutOrNull(if (provider == LocationManager.GPS_PROVIDER) 40_000 else 12_000) {
                 suspendCancellableCoroutine { waiting ->
                     val cancel = CancellationSignal()
                     waiting.invokeOnCancellation { cancel.cancel() }
@@ -40,6 +40,6 @@ object Locator {
             }
             if (fix != null) return fix
         }
-        return recent
+        return null
     }
 }

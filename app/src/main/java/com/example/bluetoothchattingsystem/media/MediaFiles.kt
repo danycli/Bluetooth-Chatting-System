@@ -42,7 +42,12 @@ class MediaFiles(private val context: Context) {
         val matrix = Matrix().apply { postScale(scale, scale); postRotate(turn.toFloat()) }
         val ready = Bitmap.createBitmap(rough, 0, 0, rough.width, rough.height, matrix, true)
         val file = fileFor(id, "photo.jpg").apply { parentFile?.mkdirs() }
-        file.outputStream().use { ready.compress(Bitmap.CompressFormat.JPEG, 78, it) }
+        try {
+            file.outputStream().use { ready.compress(Bitmap.CompressFormat.JPEG, 78, it) }
+        } catch (e: Exception) {
+            file.parentFile?.deleteRecursively()
+            throw e
+        }
         Photo(file, ready.width, ready.height)
     }
 

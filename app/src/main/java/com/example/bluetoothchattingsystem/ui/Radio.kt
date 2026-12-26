@@ -61,6 +61,17 @@ fun rememberPermission(permissions: List<String>, onResult: (Boolean) -> Unit): 
 val notificationPermission: List<String> =
     if (Build.VERSION.SDK_INT >= 33) listOf(Manifest.permission.POST_NOTIFICATIONS) else emptyList()
 
+/** What a direct Wi-Fi connection needs. Messages work without it, so it is never a condition for anything else. */
+val wifiPermission: List<String> = when {
+    Build.VERSION.SDK_INT >= 33 -> listOf(Manifest.permission.NEARBY_WIFI_DEVICES)
+    Build.VERSION.SDK_INT >= 31 -> listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+    else -> emptyList()
+}
+
+/** Everything to ask for at the start. Android shows the Wi-Fi one together with Bluetooth, as "nearby devices". */
+val startPermissions: List<String> =
+    BlePermissions.required + notificationPermission + if (Build.VERSION.SDK_INT >= 33) wifiPermission else emptyList()
+
 /** Asks Android to switch Bluetooth on. */
 @SuppressLint("MissingPermission")
 @Composable
@@ -79,7 +90,7 @@ fun RadioNotice(state: RadioState, demo: Boolean, modifier: Modifier = Modifier)
     val context = LocalContext.current
     val app = context.applicationContext as BChatApplication
     val switchOn = rememberBluetoothSwitch()
-    val allow = rememberPermission(BlePermissions.required) {
+    val allow = rememberPermission(startPermissions) {
         app.repository.radio.refresh()
         ChatService.sync(app)
     }

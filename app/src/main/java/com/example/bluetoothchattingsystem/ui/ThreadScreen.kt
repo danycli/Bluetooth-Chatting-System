@@ -73,6 +73,7 @@ import com.example.bluetoothchattingsystem.media.VoicePlayer
 import com.example.bluetoothchattingsystem.media.VoiceRecorder
 import com.example.bluetoothchattingsystem.util.Locator
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -80,6 +81,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
@@ -97,10 +99,11 @@ class ThreadViewModel(val repository: ChatRepository, val peerId: String, contex
         if ((messages.value?.size ?: 0) >= limit.value) limit.value += PAGE
     }
 
-    fun run(failure: String, action: suspend () -> Any?) {
+    /** Goes on when the chat is closed meanwhile, unless [untilClosed]. */
+    fun run(failure: String, untilClosed: Boolean = false, action: suspend () -> Any?) {
         viewModelScope.launch {
             try {
-                if (action() == false) _problems.send(failure)
+                if ((if (untilClosed) action() else withContext(NonCancellable) { action() }) == false) _problems.send(failure)
             } catch (e: MediaProblem) {
                 _problems.send(e.message ?: failure)
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -144,19 +147,19 @@ fun ThreadScreen(repository: ChatRepository, peerId: String, onBack: () -> Unit,
     val archived = person != null && person?.publicKey == null && peer == null
 
     var draft by rememberSaveable { mutableStateOf("") }
-    var editing by remember { mutableStateOf<MessageEntity?>(null) }
+    var editing by rememberSaveable { mutableStateOf<String?>(null) }
     var selected by remember { mutableStateOf<MessageWithAttachment?>(null) }
     var info by remember { mutableStateOf<MessageWithAttachment?>(null) }
     var photo by remember { mutableStateOf<String?>(null) }
     var attaching by remember { mutableStateOf(false) }
     var radioSheet by remember { mutableStateOf(false) }
-    var saving by remember { mutableStateOf<AttachmentEntity?>(null) }
+    var saving by rememberSaveable { mutableStateOf<String?>(null) }
     var shot by rememberSaveable { mutableStateOf<String?>(null) }
     val snackbar = remember { SnackbarHostState() }
 
     DisposableEffect(peerId) {
-        repository.setOpenThread(peerId)
-        onDispose { repository.setOpenThread(null) }
+        repository.openThread(peerId)
+        onDispose { repository.closeThread(peerId) }
     }
     LaunchedEffect(model) { model.problems.collect { snackbar.currentSnackbarData?.dismiss(); launch { snackbar.showSnackbar(it) } } }
     LaunchedEffect(call) { if (call?.peerId == peerId) radioSheet = true }
@@ -168,15 +171,17 @@ fun ThreadScreen(repository: ChatRepository, peerId: String, onBack: () -> Unit,
     val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val file = shot?.let(::File)
         shot = null
-        if (ok && file != null) model.run("The photo could not be sent.") { repository.sendPhoto(peerId, Uri.fromFile(file)).also { file.delete() } }
+        if (ok && file != null) model.run("The photo could not be sent.") {
+            try { repository.sendPhoto(peerId, Uri.fromFile(file)) } finally { file.delete() }
+        }
     }
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) model.run("The file could not be sent.") { repository.sendFile(peerId, uri) }
     }
     val saveAs = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
-        val a = saving
+        val path = saving
         saving = null
-        if (uri != null && a != null) model.run("The file could not be saved.") { repository.files.export(a.path, uri); model.tell("Saved") }
+        if (uri != null && path != null) model.run("The file could not be saved.") { repository.files.export(path, uri); model.tell("Saved") }
     }
     val camera = rememberPermission(listOf(Manifest.permission.CAMERA)) { ok ->
         if (ok) {
@@ -186,7 +191,7 @@ fun ThreadScreen(repository: ChatRepository, peerId: String, onBack: () -> Unit,
         }
     }
     val location = rememberPermission(listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) {
-        if (Locator.allowed(context)) model.run("Your location could not be found. Check that Location is on.") {
+        if (Locator.allowed(context)) model.run("Your location could not be found. Check that Location is on.", untilClosed = true) {
             model.tell("Finding your location")
             Locator.current(context)?.let { repository.sendText(peerId, String.format(Locale.US, "geo:%.5f,%.5f", it.latitude, it.longitude)) } ?: false
         }
@@ -266,7 +271,7 @@ fun ThreadScreen(repository: ChatRepository, peerId: String, onBack: () -> Unit,
                 }
                 recording != null -> RecordingBar(recording!!, onCancel = model.recorder::cancel, onSend = model::finishVoice, Modifier.navigationBarsPadding())
                 else -> Composer(
-                    draft, { draft = it }, "Message", Modifier.navigationBarsPadding(), editing = editing?.body,
+                    draft, { draft = it }, "Message", Modifier.navigationBarsPadding(), editing = editing?.let { id -> rows?.firstOrNull { it.message.id == id }?.message?.body.orEmpty() },
                     onCancelEdit = { editing = null; draft = "" }, onAttach = { attaching = true }, onRecord = microphone,
                     onSend = {
                         val text = draft
@@ -289,8 +294,8 @@ fun ThreadScreen(repository: ChatRepository, peerId: String, onBack: () -> Unit,
         MessageSheet(
             row, onDismiss = { selected = null },
             onCopy = { context.copy(row.message.body) },
-            onEdit = { editing = row.message; draft = row.message.body },
-            onSave = { row.attachment?.let { saving = it; saveAs.launch(it.name) } },
+            onEdit = { editing = row.message.id; draft = row.message.body },
+            onSave = { row.attachment?.let { saving = it.path; saveAs.launch(it.name) } },
             onInfo = { info = row },
             onDelete = { everyone ->
                 if (playing?.id == row.message.id) model.player.stop()

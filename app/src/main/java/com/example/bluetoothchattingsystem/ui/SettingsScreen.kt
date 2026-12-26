@@ -74,11 +74,14 @@ import com.example.bluetoothchattingsystem.bridge.BridgeState
 import com.example.bluetoothchattingsystem.bridge.TorState
 import com.example.bluetoothchattingsystem.data.ChatRepository
 import com.example.bluetoothchattingsystem.data.Notifier
+import com.example.bluetoothchattingsystem.ble.has
+import androidx.core.app.NotificationManagerCompat
 import com.example.bluetoothchattingsystem.data.SettingsState
 import com.example.bluetoothchattingsystem.data.ThemeMode
 import com.example.bluetoothchattingsystem.data.update.AppUpdateInfo
 import com.example.bluetoothchattingsystem.data.update.AppUpdateManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -106,12 +109,17 @@ fun SettingsScreen(repository: ChatRepository, settings: SettingsState, snackbar
     val crashes = remember { context.getSharedPreferences("crash_prefs", Context.MODE_PRIVATE) }
     var crash by remember { mutableStateOf(crashes.getString("last_crash", null)) }
     var restricted by remember { mutableStateOf(false) }
+    var mayNotify by remember { mutableStateOf(true) }
+    var mayUseWifi by remember { mutableStateOf(true) }
     LifecycleResumeEffect(Unit) {
         restricted = !(context.getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(context.packageName)
+        mayNotify = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        mayUseWifi = wifiPermission.all { context.has(it) }
         onPauseOrDispose { }
     }
     fun set(change: (SettingsState) -> SettingsState) = repository.settings.update(change)
     val allowNotifications = rememberPermission(notificationPermission) { ok -> set { it.copy(notifications = ok) } }
+    val allowWifi = rememberPermission(wifiPermission) { mayUseWifi = wifiPermission.all { context.has(it) } }
 
     Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
         LargeTitle("You") { IconButton(onMyCode) { Icon(Icons.Rounded.QrCode, "My code") } }
@@ -136,8 +144,13 @@ fun SettingsScreen(repository: ChatRepository, settings: SettingsState, snackbar
         }
 
         SectionLabel("Messages")
-        Toggle("Notifications", "When a message arrives and the chat isn't open", settings.notifications) { on ->
-            if (on && notificationPermission.isNotEmpty()) allowNotifications() else set { it.copy(notifications = on) }
+        Toggle("Notifications", "When a message arrives and the chat isn't open", settings.notifications && mayNotify) { on ->
+            when {
+                !on || mayNotify -> set { it.copy(notifications = on) }
+                notificationPermission.any { !context.has(it) } -> allowNotifications()
+                // Switched off in Android's own settings, so that is where it has to be switched on.
+                else -> { set { it.copy(notifications = true) }; context.openAppSettings() }
+            }
         }
         if (settings.notifications && Build.VERSION.SDK_INT >= 26) Item("Notification sound", "Change the sound or vibration in Android's settings") {
             val channel = Intent(ACTION_CHANNEL_NOTIFICATION_SETTINGS)
@@ -158,7 +171,15 @@ fun SettingsScreen(repository: ChatRepository, settings: SettingsState, snackbar
         if (settings.background && restricted) Item("Battery saving may stop B-Chat", "Tap to exempt it in Android's settings") {
             runCatching { context.startActivity(Intent(ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }.onFailure { context.openAppSettings() }
         }
-        Toggle("Wi-Fi for large files", "Phones connect directly to each other, without a router. Bluetooth is used if that fails.", settings.fastWifi) { on -> set { it.copy(fastWifi = on) } }
+        Toggle("Wi-Fi for large files", "Phones connect directly to each other, without a router. Bluetooth is used if that fails.", settings.fastWifi) { on ->
+            set { it.copy(fastWifi = on) }
+            if (on && !mayUseWifi) allowWifi()
+        }
+        if (settings.fastWifi && !mayUseWifi) Item(
+            "Direct Wi-Fi needs your permission",
+            if (Build.VERSION.SDK_INT >= 33) "Tap to allow nearby devices. Until then large files use Bluetooth or a shared Wi-Fi network."
+            else "Tap to allow precise location, which this Android version asks for. Until then large files use Bluetooth or a shared Wi-Fi network."
+        ) { allowWifi() }
         Toggle(
             "Internet bridge",
             when {
@@ -237,6 +258,7 @@ fun SettingsScreen(repository: ChatRepository, settings: SettingsState, snackbar
         onDismissRequest = { limits = false }, title = { Text("Download automatically") }, confirmButton = { TextButton({ limits = false }) { Text("Close") } },
         text = {
             Column {
+                Text("Only from favourites, verified people and people you've written to. Other files wait for a tap.", Modifier.padding(bottom = 8.dp))
                 DownloadLimits.forEach { (bytes, label) ->
                     Row(
                         Modifier.fillMaxWidth().selectable(settings.autoDownloadBytes == bytes, role = Role.RadioButton) { set { it.copy(autoDownloadBytes = bytes) }; limits = false }
@@ -255,10 +277,13 @@ fun SettingsScreen(repository: ChatRepository, settings: SettingsState, snackbar
         text = {
             Text(
                 "Messages for people out of range go through a public relay (broker.hivemq.com). They stay encrypted, so the relay can't read them. " +
-                    "It can see your internet address and when you send. Posts in My area are readable by anyone."
+                    "It can see your internet address and when you send, unless you use Tor. Someone who already has your code could tell which mailbox there is yours. Posts in My area are readable by anyone."
             )
         },
-        confirmButton = { TextButton({ askBridge = false; set { it.copy(bridge = true) } }) { Text("Turn on") } },
+        confirmButton = {
+            TextButton({ askBridge = false; set { it.copy(bridge = true, tor = true) } }) { Text("Turn on with Tor") }
+            TextButton({ askBridge = false; set { it.copy(bridge = true, tor = false) } }) { Text("Turn on") }
+        },
         dismissButton = { TextButton({ askBridge = false }) { Text("Cancel") } }
     )
     update?.let { info ->
@@ -282,12 +307,15 @@ fun SettingsScreen(repository: ChatRepository, settings: SettingsState, snackbar
         "Erase everything?", "Chats, contacts, settings and your identity are removed, and the app starts over. People who verified you have to do it again. This can't be undone.", "Erase",
         {
             scope.launch {
-                context.stopService(Intent(context, ChatService::class.java))
-                withContext(Dispatchers.IO) { repository.eraseEverything() }
-                context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
-                    context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+                // Once begun it has to finish, also when the app is closed or this screen goes away.
+                withContext(NonCancellable + Dispatchers.IO) {
+                    app.stopService(Intent(app, ChatService::class.java))
+                    repository.eraseEverything()
+                    app.packageManager.getLaunchIntentForPackage(app.packageName)?.let {
+                        app.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+                    }
+                    Runtime.getRuntime().exit(0)
                 }
-                Runtime.getRuntime().exit(0)
             }
         }
     ) { erasing = false }

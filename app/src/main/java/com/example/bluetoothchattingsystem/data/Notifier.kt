@@ -164,7 +164,9 @@ class Notifier(private val context: Context) {
 
     @Synchronized
     fun clearAll() {
-        threads.keys.toList().forEach { clear(it) }
+        // Also those from before this start, which nobody here remembers.
+        threads.clear()
+        manager.cancelAll()
     }
 
     fun service(text: String): Notification = base(SERVICE)

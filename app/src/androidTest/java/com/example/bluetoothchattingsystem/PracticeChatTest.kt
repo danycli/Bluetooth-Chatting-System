@@ -12,6 +12,12 @@ import com.example.bluetoothchattingsystem.data.local.MessageEntity
 import com.example.bluetoothchattingsystem.data.local.MessageKind
 import com.example.bluetoothchattingsystem.data.local.MessageStatus
 import com.example.bluetoothchattingsystem.data.local.MessageWithAttachment
+import com.example.bluetoothchattingsystem.mesh.Body
+import com.example.bluetoothchattingsystem.mesh.Content
+import com.example.bluetoothchattingsystem.mesh.Identity
+import com.example.bluetoothchattingsystem.mesh.NoiseHandshake
+import com.example.bluetoothchattingsystem.mesh.Packet
+import com.example.bluetoothchattingsystem.mesh.PacketType
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -103,6 +109,32 @@ class PracticeChatTest {
             assertEquals("Trip notes.txt", sent.name)
             assertEquals(source.readText(), File(sent.path).readText())
             source.delete()
+        }
+    }
+
+    /** A stranger's mail can arrive in any order and more than once. */
+    @Test
+    fun deletedMessagesStayDeleted() {
+        runBlocking {
+            val stranger = Identity.generate()
+            fun arrive(content: Content) = repository.engine.inject(
+                Packet(PacketType.SEALED, Packet.newId(), Packet.EVERYONE, repository.myId, NoiseHandshake.sealTo(repository.identity.keys, stranger, content.encode()))
+            )
+            suspend fun texts() = repository.thread(stranger.peerId, 100).first().map { it.message.body }
+            val now = System.currentTimeMillis()
+            val takenBack = Content.new(Body.Text("taken back"), now)
+            val unwanted = Content.new(Body.Text("unwanted"), now)
+            arrive(Content.new(Body.Delete(takenBack.id), now))
+            arrive(takenBack)
+            arrive(unwanted)
+            val row = waitFor(stranger.peerId) { it.message.body == "unwanted" }
+            assertEquals(listOf("unwanted"), texts())
+            repository.deleteForMe(row.message)
+            arrive(unwanted)
+            arrive(Content.new(Body.Text("last"), now))
+            waitFor(stranger.peerId) { it.message.body == "last" }
+            assertEquals(listOf("last"), texts())
+            repository.clearThread(stranger.peerId)
         }
     }
 }

@@ -114,6 +114,10 @@ data class RoomPostEntity(
     val mine: Boolean
 )
 
+/** Messages taken off this phone, so that a late copy does not bring them back. */
+@Entity(tableName = "removed", primaryKeys = ["id", "peerId"])
+class RemovedRow(val id: String, val peerId: String, val at: Long)
+
 data class ChatRow(
     @Embedded val peer: PeerEntity,
     val lastBody: String,

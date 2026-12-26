@@ -64,6 +64,49 @@ interface MessageDao {
     @Query("UPDATE messages SET body = '', deleted = 1, isRead = 1 WHERE id = :id AND peerId = :peerId AND outgoing = :outgoing")
     suspend fun retract(id: String, peerId: String, outgoing: Boolean): Int
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun remember(row: RemovedRow): Long
+
+    @Query("INSERT OR REPLACE INTO removed (id, peerId, at) SELECT id, peerId, :now FROM messages WHERE outgoing = 0 AND sortAt > :since AND (:id IS NULL OR id = :id) AND (:peerId IS NULL OR peerId = :peerId)")
+    suspend fun rememberMessages(id: String?, peerId: String?, since: Long, now: Long): Long
+
+    @Query("SELECT EXISTS(SELECT 1 FROM removed WHERE id = :id AND peerId = :peerId)")
+    suspend fun wasRemoved(id: String, peerId: String): Boolean
+
+    @Query("SELECT COUNT(*) FROM removed WHERE peerId = :peerId")
+    suspend fun removedCount(peerId: String): Int
+
+    @Query("DELETE FROM removed WHERE at < :before")
+    suspend fun forgetRemoved(before: Long): Int
+
+    /** Senders repeat a message for a week, so it is remembered a little longer. */
+    @Transaction
+    suspend fun removeForGood(id: String, now: Long): Int {
+        rememberMessages(id, null, now - REMEMBER_MS, now)
+        deleteAttachment(id)
+        return delete(id)
+    }
+
+    @Transaction
+    suspend fun removeThreadForGood(peerId: String, now: Long): Int {
+        rememberMessages(null, peerId, now - REMEMBER_MS, now)
+        return deleteThread(peerId)
+    }
+
+    @Transaction
+    suspend fun removeAllForGood(now: Long): Int {
+        rememberMessages(null, null, now - REMEMBER_MS, now)
+        deleteAll()
+        return deleteOrphanAttachments()
+    }
+
+    @Query("SELECT EXISTS(SELECT 1 FROM messages WHERE peerId = :peerId AND outgoing = 1)")
+    suspend fun haveWrittenTo(peerId: String): Boolean
+
+    /** Bytes of files from this person that were downloaded, or are being downloaded. */
+    @Query("SELECT COALESCE(SUM(a.size), 0) FROM attachments a JOIN messages m ON m.id = a.messageId WHERE m.peerId = :peerId AND m.outgoing = 0 AND m.sortAt > :since AND a.state != 'OFFERED'")
+    suspend fun loadedFrom(peerId: String, since: Long): Long
+
     @Query("DELETE FROM messages WHERE id = :id")
     suspend fun delete(id: String): Int
 
@@ -93,6 +136,8 @@ interface MessageDao {
 
     @Query("DELETE FROM attachments WHERE messageId NOT IN (SELECT id FROM messages)")
     suspend fun deleteOrphanAttachments(): Int
+
+    companion object { const val REMEMBER_MS = 9L * 24 * 3600 * 1000 }
 }
 
 @Dao
@@ -134,6 +179,14 @@ interface PeerDao {
     /** Passers-by we never talked to. */
     @Query("DELETE FROM peers WHERE lastSeen < :before AND isFavorite = 0 AND isBlocked = 0 AND isVerified = 0 AND peerId NOT IN (SELECT DISTINCT peerId FROM messages)")
     suspend fun forgetStrangers(before: Long): Int
+
+    /** A crowd, or one phone pretending to be a crowd, must not fill the list. */
+    @Query("DELETE FROM peers WHERE peerId IN (SELECT peerId FROM peers WHERE isFavorite = 0 AND isBlocked = 0 AND isVerified = 0 AND peerId NOT IN (SELECT DISTINCT peerId FROM messages) ORDER BY lastSeen DESC LIMIT -1 OFFSET :keep)")
+    suspend fun trimStrangers(keep: Int): Int
+
+    /** People this person chose: favourites, verified ones, and everyone they have written to. */
+    @Query("SELECT peerId FROM peers WHERE isFavorite = 1 OR isVerified = 1 OR peerId IN (SELECT DISTINCT peerId FROM messages WHERE outgoing = 1)")
+    fun chosen(): Flow<List<String>>
 }
 
 @Dao
@@ -159,6 +212,9 @@ interface RoomDao {
 
     @Query("DELETE FROM room_posts WHERE at < :before")
     suspend fun prune(before: Long): Int
+
+    @Query("DELETE FROM room_posts WHERE room = :room AND id NOT IN (SELECT id FROM room_posts WHERE room = :room ORDER BY at DESC LIMIT :keep)")
+    suspend fun trim(room: String, keep: Int): Int
 
     @Query("DELETE FROM room_posts")
     suspend fun deleteAll(): Int

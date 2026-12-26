@@ -43,4 +43,12 @@ class FastStreamTest {
         val mine = listOf("192.168.1.20", "10.0.0.5")
         assertEquals(listOf("192.168.1.7"), FastStream.shared(mine, listOf("192.168.1.7", "8.8.8.8", "192.168.1.20", "example.com", "10.0.1.5")))
     }
+
+    @Test fun `nothing that needs a name lookup counts as an address`() {
+        val mine = listOf("192.168.1.20")
+        val tricks = listOf("192.168.1.xyz", "192.168.1.256", "192.168.1.", "192.168.1.7.evil.com", "192.168.1.0x7", "192.168.1.\u0667", "192.168.1.007", "192.168.1. 7")
+        assertEquals(emptyList<String>(), FastStream.shared(mine, tricks))
+        assertEquals(emptyList<String>(), FastStream.shared(listOf("8.8.8.1"), listOf("8.8.8.8")))
+        assertFalse(runBlocking { FastStream.fetch("localhost", 1, ByteArray(16), 0, 500) { } })
+    }
 }

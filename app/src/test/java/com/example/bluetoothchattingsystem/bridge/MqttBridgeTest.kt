@@ -1,7 +1,12 @@
 package com.example.bluetoothchattingsystem.bridge
 
+import com.example.bluetoothchattingsystem.mesh.Body
+import com.example.bluetoothchattingsystem.mesh.Content
+import com.example.bluetoothchattingsystem.mesh.Identity
 import com.example.bluetoothchattingsystem.mesh.Packet
 import com.example.bluetoothchattingsystem.mesh.PacketType
+import com.example.bluetoothchattingsystem.mesh.PublicPost
+import com.example.bluetoothchattingsystem.mesh.toHex
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -27,6 +32,7 @@ class MqttBridgeTest {
         val url get() = "tcp://127.0.0.1:${server.localPort}"
         val retained = ConcurrentHashMap<String, ByteArray>()
         val topics = CopyOnWriteArrayList<String>()
+        val payloads = CopyOnWriteArrayList<ByteArray>()
         private val clients = CopyOnWriteArrayList<Client>()
 
         private inner class Client(val socket: Socket) {
@@ -68,6 +74,7 @@ class MqttBridgeTest {
                             val payload = data.readBytes()
                             val retain = head and 1 != 0
                             topics += topic
+                            payloads += payload
                             if (retain) if (payload.isEmpty()) retained.remove(topic) else retained[topic] = payload
                             send(0x40, byteArrayOf((id shr 8).toByte(), id.toByte()))
                             clients.forEach { c -> if (c.filters.any { matches(it, topic) }) runCatching { c.deliver(topic, payload, false) } }
@@ -126,6 +133,9 @@ class MqttBridgeTest {
 
     private fun packet(text: String, dst: String = bob) = Packet(PacketType.SEALED, Packet.newId(), alice, dst, text.toByteArray())
 
+    private fun post(room: String, text: String = "hi") =
+        PublicPost.create(Identity.generate(), Content.new(Body.RoomText(room, 1, "A", text), System.currentTimeMillis()))
+
     private fun eventually(what: String, seconds: Int = 15, check: () -> Boolean) {
         val end = System.currentTimeMillis() + seconds * 1000
         while (!check()) {
@@ -139,6 +149,7 @@ class MqttBridgeTest {
         a.bridge.mail(packet("one")); a.bridge.mail(packet("two"))
         eventually("stored") { broker.retained.size == 2 }
         assertTrue("the server must not learn who it is for", broker.topics.none { bob in it || alice in it })
+        for (bytes in broker.payloads.map { it.toHex() }) assertFalse("nor who wrote it", alice in bytes || bob in bytes)
         val b = Phone(bob).online()
         eventually("collected") { b.got.size == 2 }
         assertEquals(setOf("one", "two"), b.got.map { String(it.payload) }.toSet())
@@ -168,11 +179,11 @@ class MqttBridgeTest {
         val c = Phone("c0".repeat(8)).online()
         b.bridge.setArea("ttsg1"); c.bridge.setArea("ttsg2")
         Thread.sleep(500)
-        a.bridge.postToArea("ttsg1", Packet(PacketType.PUBLIC, Packet.newId(), alice, Packet.EVERYONE, "hi".toByteArray()))
+        a.bridge.postToArea("ttsg1", post("ttsg1"))
         eventually("heard") { b.got.size == 1 }
         b.bridge.setArea("")
         Thread.sleep(300)
-        a.bridge.postToArea("ttsg1", Packet(PacketType.PUBLIC, Packet.newId(), alice, Packet.EVERYONE, "again".toByteArray()))
+        a.bridge.postToArea("ttsg1", post("ttsg1"))
         Thread.sleep(500)
         assertEquals(1, b.got.size)
         assertTrue(c.got.isEmpty())
@@ -188,5 +199,32 @@ class MqttBridgeTest {
         a.bridge.mail(packet("still no"))
         Thread.sleep(300)
         assertFalse(broker.topics.any { it.contains("/in/") })
+    }
+
+    @Test fun `mail that arrives while connected is removed too, and so is junk`() {
+        val a = Phone(alice).online()
+        val b = Phone(bob).online()
+        a.bridge.mail(packet("live"))
+        eventually("arrived") { b.got.size == 1 }
+        eventually("emptied") { broker.retained.isEmpty() }
+        broker.retained["${MqttBridge.ROOT}/in/${MqttBridge.mailbox(bob)}/junk"] = byteArrayOf(2, 1, 1)
+        b.bridge.stop()
+        b.online()
+        eventually("junk emptied") { broker.retained.isEmpty() }
+        assertEquals(1, b.got.size)
+        assertEquals(bob, b.got[0].dst)
+    }
+
+    @Test fun `only posts written for this area come in`() {
+        val a = Phone(alice).online()
+        val b = Phone(bob).online()
+        b.bridge.setArea("ttsg1")
+        Thread.sleep(500)
+        a.bridge.postToArea("ttsg1", post("")) // Meant to look like someone nearby wrote it.
+        a.bridge.postToArea("ttsg1", packet("mail in the wrong place"))
+        a.bridge.postToArea("ttsg1", post("ttsg1", "x".repeat(5_000)))
+        a.bridge.postToArea("ttsg1", post("ttsg1", "fine"))
+        eventually("the good one") { b.got.isNotEmpty() }
+        assertEquals("fine", (PublicPost.open(b.got.single()).second.body as Body.RoomText).text)
     }
 }

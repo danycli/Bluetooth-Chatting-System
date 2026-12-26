@@ -94,6 +94,7 @@ class TransferManager(
         val item = state.item
         port.progress(item.id, MediaState.TRANSFERRING, state.have.nextClearBit(0).toLong() * MediaInfo.CHUNK)
         var patience = STALL_MS
+        var quiet = 0L
         while (true) {
             if (state.have.cardinality() >= item.chunks) {
                 if (finish(state)) return
@@ -101,9 +102,20 @@ class TransferManager(
             }
             if (!state.fast && port.reachable(item.peerId) && state.asked.size <= LOW_WATER) ask(state)
             val before = state.have.cardinality()
-            withTimeoutOrNull(patience) { state.wake.receive() }
+            val waited = patience
+            val woken = withTimeoutOrNull(patience) { state.wake.receive() } != null
             if (state.have.cardinality() > before) {
                 patience = STALL_MS
+                quiet = 0
+            } else if (!woken && !port.reachable(item.peerId)) {
+                // Their side is gone. After half a day a tap starts it again, from where it stopped.
+                quiet += waited
+                patience = MAX_STALL_MS
+                state.asked.clear()
+                if (quiet >= GIVE_UP_MS) {
+                    port.progress(item.id, MediaState.OFFERED, minOf(state.have.nextClearBit(0).toLong() * MediaInfo.CHUNK, item.size))
+                    return
+                }
             } else if (state.asked.isNotEmpty()) {
                 // Nothing came for a while: assume the requested pieces are lost, and slow down each time.
                 state.asked.clear()
@@ -258,6 +270,10 @@ class TransferManager(
         }
     }
 
+    fun cancelAll() {
+        scope.launch { (incoming.keys + outgoing.keys).forEach { cancel(it) } }
+    }
+
     fun onReachable(peerId: String) {
         scope.launch {
             incoming.values.filter { it.item.peerId == peerId }.forEach { it.asked.clear(); it.wake.trySend(Unit) }
@@ -273,6 +289,7 @@ class TransferManager(
         private const val SAVE_EVERY = 12
         private const val STALL_MS = 8_000L
         private const val MAX_STALL_MS = 60_000L
+        const val GIVE_UP_MS = 12 * 3600_000L
 
         fun read(file: RandomAccessFile, item: Item, index: Int): StreamPiece {
             val plain = ByteArray(item.lengthOf(index))

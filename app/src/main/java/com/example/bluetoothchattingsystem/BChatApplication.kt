@@ -63,7 +63,8 @@ class BChatApplication : Application() {
         }
 
         override fun onActivityStopped(activity: Activity) {
-            if (--started == 0) {
+            // Turning the phone is not leaving the app.
+            if (--started == 0 && !activity.isChangingConfigurations) {
                 repository.setVisible(false)
                 if (!settings.now.background) repository.radio.stop()
             }
