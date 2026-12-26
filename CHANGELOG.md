@@ -13,7 +13,7 @@ Newest first. Iterations 1 to 32 describe the original hackathon version (1.0), 
 *   **Updating from 1.0 is not possible**: that version was signed with a key that is gone, so Android asks you to uninstall it first, which deletes its chats. People who built the app themselves with their own key keep theirs: the database is upgraded from versions 8, 9 and 10.
 *   **The relay learns less**: mail no longer says who wrote it or who it is for, and what was sent while the relay was off or busy is offered again.
 *   **Harder to misuse**: limits on crowds of made-up people, on posts and on downloads that start by themselves; deleted messages don't come back when a late copy arrives.
-*   **Stays reachable** after the phone restarts or the app is updated, if you chose to.
+*   **Stays reachable** after the phone restarts or the app is updated, if you chose to. Some brands block this until you allow autostart.
 *   **Tests** for the protocol, transfers, storage upgrades, the relay and practice mode on a phone.
 *   **Messages no longer turn invisible** when new ones arrive while the keyboard is open, fixed by a newer version of Compose.
 *   **Faster reconnecting**: an address that has disappeared is no longer dialled again.

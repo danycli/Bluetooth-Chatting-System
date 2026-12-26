@@ -123,7 +123,7 @@ One hop is normal Bluetooth range, which depends on the phones and the walls bet
 <details>
 <summary><b>Does it work with the app closed?</b></summary>
 
-Yes, if <b>Stay reachable in the background</b> is on. Some phones stop background apps to save battery; the app tells you when that may happen.
+Yes, if <b>Stay reachable in the background</b> is on. It also comes back after the phone restarts. Some phones stop background apps to save battery; the app tells you when that may happen. Infinix, Tecno, Xiaomi and some others also need <b>autostart</b> to be allowed for B-Chat in the phone's settings; otherwise, open the app once after a restart.
 </details>
 
 <details>
